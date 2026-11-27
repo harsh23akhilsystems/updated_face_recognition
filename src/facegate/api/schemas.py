@@ -12,6 +12,7 @@ class PersonCreate(BaseModel):
     employee_id: str | None = Field(default=None, max_length=64)
     department: str | None = Field(default=None, max_length=120)
     notes: str | None = Field(default=None, max_length=1000)
+    make_admin: bool = False  # also give them a face-only admin login (needs an admin password session)
 
 
 class PersonUpdate(BaseModel):

@@ -1,5 +1,5 @@
 // Guided enrollment as a *video scan*: the camera opens inside a circle, a voice walks the person through one
-// smooth movement per direction ("look straight", "slowly turn left", "right", "chin up", "chin down"), and every
+// smooth movement per direction ("look straight", "slowly turn left", "right", "lift your chin slightly", "chin down"), and every
 // analysed video frame competes for each pose step whose yaw/pitch range it falls in. The best frame per step
 // (sharp, confident, centred, near the middle of the range) is kept; when the scan ends those frames are enrolled.
 //
@@ -13,19 +13,34 @@
 // angle, a "you" dot tracks their live head pose (same yaw/pitch the scan measures), and pulsing chevrons point from one
 // to the other. Reaching the target turns it green; overshooting makes it shake. Optional Lottie animations (vendored
 // lottie-web light player, MIT; files in assets/anim/) show a "turn like this" intro and a success check.
+//
+// Timed tour: each direction gets `phase_ms` (ends early once its angles are caught); angles still missing or
+// rejected as blurry are then retaken direction by direction (`retake_phase_ms` each, shallower angles accepted),
+// each introduced by the animated head, round after round until every angle has a good photo — or `max_scan_ms`
+// (2 min) has passed, when the photos captured so far are saved. The scan stops as soon as every angle passes.
+//
+// Speed: frames go to `/detect` as small JPEGs (`scan_frame_side`); the full-resolution photo is encoded only when a
+// frame becomes an angle's best. Slow head movement is fine — only fast, blur-prone motion is skipped and the sharpest
+// frame wins. Animation: an animated head (head-demo.js) beside the prompt keeps acting out the wanted movement, a scan
+// light sweeps the circle, and each captured angle pops a "✓ Left" badge. Retakes: an angle whose photo the server
+// rejects (blurry, unclear…) is shown again at the end as a big animated head over the video — "Turn to your left
+// again — the left photo was blurry" — before that direction is scanned again.
 
 import { api } from './api.js';
 import { Camera } from './camera.js';
 import { STYLES, createGuide } from './guide-styles.js';
+import { headDemo } from './head-demo.js';
 import { esc, icon, openModal, toast } from './ui.js';
 
 const ARROW = { left: '←', right: '→', up: '↑', down: '↓', center: '•' };
 const STEP_LABEL = { center: 'Front', left: 'Left', right: 'Right', up: 'Up', down: 'Down' };
 const PHASE_ORDER = ['center', 'left', 'right', 'up', 'down'];
+const RETAKE_DEMO_MS = 1600; // how long the big "turn this way again" animation plays before that direction rescans
 const VOICE_KEY = 'fg-voice', STYLE_KEY = 'fg-guide-style', STRIP_KEY = 'fg-guide-strip';
 const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clock = (ms) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const stepName = (s) => `${STEP_LABEL[s.hint] || s.key}${s.key.endsWith('slight') ? ' (slight)' : ''}`;
 
 // Ring geometry (SVG viewBox 0..100). Segments sit just outside the circular video.
@@ -109,7 +124,8 @@ function judge(r, guide) {
   const cx = (x1 + x2) / 2 / r.width - 0.5, cy = (y1 + y2) / 2 / r.height - 0.5;
   const centre = Math.max(Math.abs(cx), Math.abs(cy));
   if (centre > guide.max_center_offset) return { problem: 'Centre your face in the circle' };
-  if (Math.min(x2 - x1, y2 - y1) < guide.min_face_px) return { problem: 'Move a little closer to the camera' };
+  // Size is judged at the saved photo's resolution (the server checks that photo), not the smaller scan frame.
+  if (Math.min(x2 - x1, y2 - y1) * (r.scale || 1) < guide.min_face_px) return { problem: 'Move a little closer to the camera' };
   if (f.det_score < guide.min_det_score) return { problem: 'Face the light and keep your face uncovered' };
   if (f.sharpness < guide.min_sharpness) return { problem: 'Move a little slower' };
   return { face: f, centre };
@@ -140,8 +156,8 @@ function poseFor(face, step, baseline) {
   return { yaw: step.hint === 'center' ? yaw : yaw - (baseline?.yaw ?? 0), pitch };
 }
 /**
- * A step with its turn/tilt range relaxed: the inner edge (the one nearest straight-ahead) × `factor`. Used once a
- * direction has been unfinished for `relax_after_ms`, so a person who cannot turn as far still completes the scan.
+ * A step with its turn/tilt range relaxed: the inner edge (the one nearest straight-ahead) × `factor`. Used in every
+ * retake round, so a person who cannot turn as far still completes the scan.
  */
 function relaxed(step, factor) {
   if (factor >= 1 || step.hint === 'center') return step;
@@ -255,7 +271,9 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
           <div class="capture-anim hidden" id="g-intro"></div>
           <div class="capture-ph" id="g-ph"><div><span class="spinner"></span><div class="small" style="margin-top:8px">Starting camera — click “Allow” if asked</div></div></div>
           <div class="capture-done hidden" id="g-done">${icon('check')}</div>
-          <span class="badge capture-rec hidden" id="g-rec">SCANNING <span id="g-time">0s</span></span>
+          <div class="capture-retake hidden" id="g-retake" aria-hidden="true"></div>
+          <span class="capture-pop hidden" id="g-pop"></span>
+          <span class="badge capture-rec hidden" id="g-rec">SCANNING <span id="g-time">0:00</span></span>
         </div>
         <div class="capture-prompt" role="status" aria-live="polite">
           <div class="capture-arrow" id="g-arrow" aria-hidden="true"></div>
@@ -270,7 +288,7 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
         <button class="btn" type="button" data-close>Cancel</button><span class="spacer"></span>
         <button class="btn" type="button" id="g-skip" title="Move on to the next direction">Skip this angle</button>
       </div>`, () => {
-      closed = true; running = false; ctrl?.abort(); cam.current?.stop();
+      closed = true; running = false; ctrl?.abort(); cam.current?.stop(); clearTimeout(retakeTimer);
       window.speechSynthesis?.cancel();
       best.forEach((v) => v.url && URL.revokeObjectURL(v.url));
       resolve({ accepted, duplicate });
@@ -280,13 +298,14 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
 
     // step index -> {blob, q, pose, saved}. `saved` entries were enrolled already and are never re-sent.
     const best = new Map();
-    let phases = allPhases, pi = 0, phase = null, phaseFilledAt = 0, lastRemind = 0, scanStart = 0, baseline = null;
+    let phases = allPhases, pi = 0, phase = null, phaseFilledAt = 0, scanStart = 0, baseline = null;
     let phaseStart = 0;
-    /** Step `k` as currently judged: relaxed once its direction has been unfinished for `relax_after_ms`. */
+    /** Step `k` as currently judged: relaxed (shallower angle accepted) during retake rounds. */
     const stepAt = (k) => {
       return lateNow() && phase?.steps.includes(k) ? relaxed(steps[k], guide.relax_factor ?? 1) : steps[k];
     };
-    const lateNow = () => !!phase && performance.now() - phaseStart >= (guide.relax_after_ms ?? Infinity);
+    /** Retake rounds accept a shallower angle (and judge motion from the image only): nobody gets stuck on an angle. */
+    const lateNow = () => !!phase && !!retakeWhy;
     /**
      * Too much movement for a sharp frame? Landmark-based motion gets noisy at deep turns (the far eye is guessed),
      * which can block "Hold still" forever; once a direction is late, only the image-based stillness is used.
@@ -330,10 +349,12 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
     };
     $('#g-strip').addEventListener('change', () => { setPref(STRIP_KEY, stripOn() ? '1' : '0'); renderStrip(); });
 
+    let demoHint = null;
     const paint = (msg, hint = '') => {
       $('#g-prompt').textContent = msg || phase?.prompt || 'Get ready…';
       $('#g-hint').textContent = hint || ' ';
-      $('#g-arrow').textContent = phase && running ? ARROW[phase.hint] : '';
+      const demo = phase && running ? phase.hint : '';
+      if (demo !== demoHint) { demoHint = demo; $('#g-arrow').innerHTML = demo ? headDemo(demo) : ''; }
       m.el.querySelectorAll('.seg').forEach((el) => {
         const k = Number(el.dataset.i);
         el.classList.toggle('done', best.has(k));
@@ -348,20 +369,21 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
     const setProgress = (frac) => {
       $('.capture-segs .hold').setAttribute('stroke-dasharray', `${(PROG_C * Math.max(0, Math.min(1, frac))).toFixed(2)} ${PROG_C.toFixed(2)}`);
     };
-    const flash = () => { const r = $('#g-ring'); r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash'); };
+    const flash = (k) => {
+      const r = $('#g-ring'); r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
+      if (k === undefined) return;
+      const pop = $('#g-pop');
+      pop.textContent = `✓ ${stepName(steps[k])}`;
+      pop.classList.remove('hidden', 'go'); void pop.offsetWidth; pop.classList.add('go');
+    };
 
     const startPhase = (i) => {
       // Directions whose angles were already caught on the way (e.g. while turning back) need no instruction.
       while (i < phases.length && phases[i].hint !== 'center' && phases[i].steps.every((k) => best.has(k))) i += 1;
-      if (i >= phases.length) { phase = phases[phases.length - 1]; finishOrRevisit(); return; }
-      pi = i; phase = phases[i]; phaseFilledAt = 0; lastRemind = phaseStart = performance.now();
-      say(phase.prompt, voiceOn);
+      if (i >= phases.length) { phase = phases[phases.length - 1]; finish(); return; }
+      pi = i; phase = phases[i]; phaseFilledAt = 0; phaseStart = performance.now();
+      if (retakeWhy) showRetake(phase); else say(phase.prompt, voiceOn);
       paint();
-    };
-    /** After the last direction: if any angle is still missing (and nobody pressed Skip), go back for it. */
-    const finishOrRevisit = () => {
-      const back = skipped ? -1 : phases.findIndex((p) => p.steps.some((k) => !best.has(k)));
-      if (back >= 0) startPhase(back); else finish();
     };
     const endPhase = () => {
       if (phase.hint === 'center') {
@@ -371,7 +393,7 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
           if (checkDuplicate && !dupChecked && !front.saved) {
             dupChecked = true;
             // Runs in the background so the scan does not pause; a hit stops everything.
-            checkDuplicate(front.blob).then((r) => {
+            front.ready.then(() => checkDuplicate(front.blob)).then((r) => {
               if (r.duplicate_of && !closed) { duplicate = r.duplicate_of; m.close(); }
             }).catch(() => { /* enroll repeats the duplicate check */ });
           }
@@ -379,15 +401,16 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
           baseline = { yaw: 0, pitch: 0 }; // front was skipped: judge turns against the template so they can still complete
         }
       }
-      if (pi + 1 < phases.length) startPhase(pi + 1); else finishOrRevisit();
+      if (pi + 1 < phases.length) startPhase(pi + 1); else finish();
     };
 
     /**
      * Offer one analysed frame to the single unsaved step it fits best (one frame never fills two angles), and keep
      * it if it beats that step's current best. Frames taken while the head is moving are not eligible (motion blur).
      */
-    const offer = (j, blob) => {
-      if (isMoving(j)) return; // moving → motion blur
+    const offer = (j, f) => {
+      if (performance.now() < demoUntil) return false; // the retake animation is playing; the person is watching it
+      if (isMoving(j)) return false; // moving fast → motion blur
       // An angle that has no photo yet wins over a better-fitting one that already has one: with overlapping
       // (relaxed) ranges, "slight right" would otherwise keep every frame and "right" would never fill.
       let k = -1, fit = 2, rank = 2;
@@ -397,29 +420,34 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
         const r = best.has(i) ? 1 : 0;
         if (d >= 0 && (r < rank || (r === rank && d < fit))) { k = i; fit = d; rank = r; }
       });
-      if (k < 0) return;
-      const cand = { blob, pose: j.face.pose, sharp: j.face.face_sharpness ?? j.face.sharpness, det: j.face.det_score, centre: j.centre, motion: j.motion, diff: j.diff, fit };
+      if (k < 0) return false;
+      const cand = { blob: null, pose: j.face.pose, sharp: j.face.face_sharpness ?? j.face.sharpness, det: j.face.det_score, centre: j.centre, motion: j.motion, diff: j.diff, fit };
       const cur = best.get(k);
-      if (cur && quality(cand, maxSharp, guide) <= quality(cur, maxSharp, guide)) return;
-      if (!cur) { flash(); beep(voiceOn); }
+      if (cur && quality(cand, maxSharp, guide) <= quality(cur, maxSharp, guide)) return false;
+      if (!cur) { flash(k); beep(voiceOn); }
       if (cur?.url) URL.revokeObjectURL(cur.url);
-      if (stripOn()) cand.url = URL.createObjectURL(blob);
       best.set(k, cand);
-      if (stripOn()) renderStrip(cur ? -1 : k);
+      // Full-resolution photo, encoded only now that this frame is the angle's best.
+      cand.ready = cam.current.encode(f.bitmap, guide.capture_max_side, 0.92).then((blob) => {
+        cand.blob = blob;
+        if (stripOn() && best.get(k) === cand && !closed) { cand.url = URL.createObjectURL(blob); renderStrip(cur ? -1 : k); }
+      }).finally(() => f.bitmap.close?.());
+      return true;
     };
+    const photosReady = () => Promise.all([...best.values()].map((b) => b.ready));
 
     /** Coaching text while the current direction's angles are not reached yet. */
     const coach = (j) => {
       const missing = phase.steps.filter((k) => !best.has(k)).map(stepAt);
       const moving = isMoving(j);
-      if (!missing.length) return moving ? 'Hold still…' : 'Perfect — hold still';
+      if (!missing.length) return moving ? 'A little slower…' : 'Perfect';
       const s = missing[0];
       const { yaw, pitch } = poseFor(j.face, s, baseline);
-      if (stepFit(j, s, baseline) >= 0) return 'Hold still for a moment'; // in position, but moving → blurry
+      if (stepFit(j, s, baseline) >= 0) return 'Good — a little slower'; // in position, but moving fast → blurry
       if (s.yaw && yaw < s.yaw[0]) return phase.hint === 'left' ? 'Keep turning to your left' : 'Turn back a little to your left';
       if (s.yaw && yaw > s.yaw[1]) return phase.hint === 'right' ? 'Keep turning to your right' : 'Turn back a little to your right';
       if (s.pitch && pitch < s.pitch[0]) return phase.hint === 'down' ? 'Chin a little lower' : 'Lower your chin a little';
-      if (s.pitch && pitch > s.pitch[1]) return phase.hint === 'up' ? 'Chin a little higher' : 'Lift your chin a little';
+      if (s.pitch && pitch > s.pitch[1]) return 'Lift your chin a little';
       return '';
     };
 
@@ -463,18 +491,27 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
 
     async function loop() {
       const gen = ++loopGen; // a rescan starts a new loop; any older one must exit
+      let lastGrab = 0;
       while (running && !closed && gen === loopGen) {
-        const f = await cam.current.grab(guide.capture_max_side, 0.92);
+        const wait = lastGrab + 1000 / (guide.scan_fps || 15) - performance.now();
+        if (wait > 0) await sleep(wait); // never faster than the camera: a repeated frame would look perfectly still
+        if (!running || closed || gen !== loopGen) return;
+        lastGrab = performance.now();
+        const f = await cam.current.grabScan(guide.scan_frame_side, 0.8);
         if (!f) { await sleep(80); continue; }
         ctrl = new AbortController();
         let r;
         try { r = await api.detect(f.blob, ctrl.signal, guide.detect_size); } catch (e) {
+          f.bitmap.close?.();
           if (e.name === 'AbortError' || closed) return;
           paint(e.message); await sleep(1000); continue;
         }
-        if (!running || closed || gen !== loopGen) return;
+        if (!running || closed || gen !== loopGen) { f.bitmap.close?.(); return; }
+        const fullW = f.bitmap.width * Math.min(1, guide.capture_max_side / Math.max(f.bitmap.width, f.bitmap.height));
+        r.scale = fullW / r.width;
         const now = performance.now();
-        $('#g-time').textContent = `${Math.round((now - scanStart) / 1000)}s`;
+        $('#g-time').textContent = `${clock(now - scanStart)} / ${clock(guide.max_scan_ms)}`;
+        if (timeLeft() <= 0) { finish(); return; } // time limit: save what was captured
 
         const j = judge(r, guide);
         if (j.face) {
@@ -493,24 +530,23 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
           yaw: j.face.pose?.yaw ?? 0, pitch: j.face.pose?.pitch ?? 0 } : null;
         prevAt = now;
         let tip;
+        let kept = false;
         if (j.face) {
-          offer(j, f.blob);
+          kept = offer(j, f);
           if (!phaseFilledAt && phase.steps.every((k) => best.has(k))) phaseFilledAt = now;
           tip = coach(j);
         } else {
           tip = j.problem;
         }
+        if (!kept) f.bitmap.close?.();
         paint('', tip);
         guideUpdate(j, r);
-        // Inner arc: share of this direction's angles captured.
-        setProgress(phase.steps.filter((k) => best.has(k)).length / phase.steps.length);
-        if (phaseFilledAt) {
-          if (now - phaseFilledAt >= guide.best_window_ms) endPhase();
-        } else if (now - lastRemind >= guide.remind_ms) {
-          // Never give up on an angle: repeat the most specific instruction we have and keep the video running.
-          lastRemind = now;
-          say(tip && !tip.startsWith('Good') ? tip : phase.prompt, voiceOn);
-        }
+        // Timed video tour: a direction ends once its angles are caught (+ best_window_ms to find a sharper frame) or
+        // when its time is up — the scan never waits. Missing or bad angles are retaken at the end. Inner arc = time.
+        const dur = retakeWhy ? guide.retake_phase_ms : guide.phase_ms;
+        const elapsed = Math.max(0, now - phaseStart);
+        setProgress(elapsed / dur);
+        if ((phaseFilledAt && now - phaseFilledAt >= guide.best_window_ms) || elapsed >= dur) endPhase();
       }
     }
 
@@ -553,6 +589,7 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
       if (closed) return;
       $('#g-rec').classList.remove('hidden');
       running = true; scanStart = performance.now();
+      $('#g-ring').classList.add('scanning');
       startPhase(0); loop();
     }
 
@@ -561,15 +598,40 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
     const toFile = ([k, b]) => new File([b.blob], `${k + 1}-${steps[k].key}.jpg`, { type: 'image/jpeg' });
     const dropShot = (k) => { const b = best.get(k); if (b?.url) URL.revokeObjectURL(b.url); best.delete(k); };
     const attempts = new Map(); // step -> failed tries, to escalate the advice
-    const RETRY_TIPS = [
-      [/confidence/i, "Face the light, and don't turn quite so far."],
-      [/blurry/i, 'Hold still for a moment at each angle.'],
-      [/small/i, 'Come a little closer to the camera.'],
-      [/No face/i, 'Keep your whole face inside the circle.'],
-    ];
-    const tipFor = (reason) => RETRY_TIPS.find(([re]) => re.test(reason || ''))?.[1] || '';
+    /** Retakes continue until every angle passes, but never past `max_scan_ms` from the start of the scan. */
+    const timeLeft = () => (guide.max_scan_ms ?? 120000) - (performance.now() - scanStart);
+    const canRetake = () => !skipped && timeLeft() > 0;
     /** A rejection that another photo cannot fix (photo limit) must not loop forever. */
     const unfixable = (reason) => /Limit of/i.test(reason || '');
+
+    // ---- retake animation: big head over the video acting out the direction, plus why it is needed again
+    let retakeWhy = null, demoUntil = 0, retakeTimer = 0;
+    const AGAIN = {
+      center: 'Look straight at the camera again', left: 'Slowly turn to your left again',
+      right: 'Slowly turn to your right again', up: 'Lift your chin slightly again', down: 'Slowly tilt your chin down again',
+    };
+    const whyText = (reason) => {
+      if (/blurry/i.test(reason)) return 'was blurry — move slowly';
+      if (/confidence/i.test(reason)) return "wasn't clear — face the light, don't turn quite so far";
+      if (/small/i.test(reason)) return 'was too far away — come a little closer';
+      if (/No face/i.test(reason)) return 'lost your face — keep it inside the circle';
+      return reason ? 'needs another try — move slowly' : 'was missed — move slowly';
+    };
+    function showRetake(ph) {
+      const info = retakeWhy?.get(ph.hint) || { k: ph.steps[0], reason: '' };
+      const title = AGAIN[ph.hint] || ph.prompt;
+      const sub = `The ${stepName(steps[info.k]).toLowerCase()} photo ${whyText(info.reason)}`;
+      const el = $('#g-retake');
+      el.innerHTML = `<div class="capture-retake-head">${headDemo(ph.hint)}</div>
+        <strong>${esc(title)}</strong><span>${esc(sub)}</span>`;
+      el.classList.remove('hidden');
+      say(`${title}. ${sub}.`, voiceOn);
+      demoUntil = performance.now() + RETAKE_DEMO_MS;
+      phaseStart = demoUntil; // the direction's time starts after the animation
+      clearTimeout(retakeTimer);
+      retakeTimer = setTimeout(hideRetake, RETAKE_DEMO_MS);
+    }
+    function hideRetake() { clearTimeout(retakeTimer); $('#g-retake')?.classList.add('hidden'); demoUntil = 0; }
 
     /** Keep the camera running and scan only the `missing` angles again; explain why by voice and on screen. */
     function resumeFor(missing, failures) {
@@ -577,24 +639,32 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
       if (baseline === null && !phases.some((p) => p.hint === 'center')) phases.unshift(allPhases[0]);
       $('#g-ring').classList.remove('complete'); $('#g-done').classList.add('hidden');
       successAnim?.destroy(); successAnim = null; $('#g-done').innerHTML = icon('check');
-      const stubborn = missing.filter((k) => (attempts.get(k) || 0) >= 3);
+      const stubborn = missing.filter((k) => (attempts.get(k) || 0) >= 2);
       $('#g-results').innerHTML = `<div class="result">${icon('refresh')}<div><strong>Retaking ${missing.length} angle${missing.length === 1 ? '' : 's'}:
         ${missing.map((k) => esc(stepName(steps[k]))).join(', ')}</strong>
         ${failures.map((f) => `<div class="small muted">${esc(stepName(steps[f.k]))} — ${esc(f.reason)}</div>`).join('')}
         ${stubborn.length ? `<div class="small">Still failing after ${attempts.get(stubborn[0])} tries — check the light, or press <strong>Skip this angle</strong> to save without it.</div>` : ''}</div></div>`;
       cam.current?.video.play().catch(() => {});
       $('#g-rec').classList.remove('hidden');
+      $('#g-ring').classList.add('scanning');
+      // Why each direction is scanned again; startPhase shows it as the big animated head for that direction.
+      retakeWhy = new Map();
+      missing.forEach((k) => {
+        const f = failures.find((x) => x.k === k);
+        if (!retakeWhy.has(steps[k].hint)) retakeWhy.set(steps[k].hint, { k, reason: f?.reason || '' });
+      });
       running = true; skipped = false;
       startPhase(0);
       if (!running) return; // nothing left to scan (startPhase finished immediately)
-      const tip = failures.length ? tipFor(failures[0].reason) : '';
-      say(`${missing.length} angle${missing.length === 1 ? ' needs' : 's need'} another try. ${tip} ${phase.prompt}`, voiceOn);
-      lastRemind = performance.now() + 3000; // let the explanation finish before the first reminder
       loop();
     }
 
     async function finish() {
       running = false; ctrl?.abort(); setProgress(0);
+      retakeWhy = null; hideRetake();
+      $('#g-ring').classList.remove('scanning');
+      await photosReady();
+      if (closed) return;
       $('#g-rec').classList.add('hidden');
       phase = null;
       guideUpdate(null);
@@ -618,10 +688,10 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
             dropShot(k); attempts.set(k, (attempts.get(k) || 0) + 1); failures.push({ k, reason: x.reason });
           });
           renderStrip();
-          if (failures.length && !skipped) { resumeFor(missingSteps(), failures); return; }
+          if (failures.length && canRetake()) { resumeFor(missingSteps(), failures); return; }
         }
       }
-      if (missingSteps().length && !skipped) { resumeFor(missingSteps(), []); return; }
+      if (missingSteps().length && canRetake()) { resumeFor(missingSteps(), []); return; }
 
       // 2. Everything checked: freeze the frame, celebrate, save.
       cam.current?.video.pause();
@@ -661,7 +731,7 @@ export async function guidedCapture({ name, existing = 0, enroll, checkDuplicate
       renderStrip();
       // Rare after the pre-check, but if the save itself rejects an angle, retake it automatically too.
       const fixable = rejected.filter((e) => !unfixable(e.x.reason));
-      if (fixable.length && !skipped) {
+      if (fixable.length && canRetake()) {
         fixable.forEach((e) => attempts.set(e.k, (attempts.get(e.k) || 0) + 1));
         resumeFor(missingSteps(), fixable.map((e) => ({ k: e.k, reason: e.x.reason })));
         return;

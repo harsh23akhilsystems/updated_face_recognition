@@ -3,7 +3,7 @@
 // Admins (password session) can also give a person a sign-in account: username + password, linked to the person,
 // so they can sign in with that password or — once photos are enrolled — with their face.
 
-import { api, canManageUsers } from '../api.js';
+import { api, canManageUsers, isAdminRole } from '../api.js';
 import { Camera } from '../camera.js';
 import { guidedCapture } from '../guided.js';
 import {
@@ -17,6 +17,7 @@ let appState = {};
 let usersByPerson = new Map(); // person_id -> user (admins only)
 let unlinkedUsers = []; // logins not linked to any person (e.g. created with the CLI) — can be linked from a drawer
 const isAdmin = () => canManageUsers(appState.me);
+const canEditPeople = () => isAdminRole(appState.me);
 
 async function loadUsers() {
   usersByPerson = new Map();
@@ -31,9 +32,10 @@ async function loadUsers() {
 }
 
 export function render(root, state, actions) {
+  appState = state;
   actions.innerHTML = `
     <div class="search">${icon('search')}<input class="input" id="q" type="search" placeholder="Search name, ID or department" aria-label="Search people" /></div>
-    <button class="btn btn-primary" id="add-person" type="button">${icon('plus')}Add person</button>`;
+    ${canEditPeople() ? `<button class="btn btn-primary" id="add-person" type="button">${icon('plus')}Add person</button>` : ''}`;
   return `<div id="people">${loadingRow(80)}</div>`;
 }
 
@@ -63,14 +65,16 @@ export async function mounted(root, state, actions) {
       list.innerHTML = people.length
         ? `<div class="people-grid">${people.map(personCard).join('')}</div>`
         : q ? emptyState('search', 'No matches', `Nobody matches “${esc(q)}”.`)
-          : emptyState('users', 'No one enrolled yet', 'Add a person, then upload 3–5 clear photos of their face.',
-            `<button class="btn btn-primary" id="empty-add">${icon('plus')}Add your first person</button>`);
+          : canEditPeople()
+            ? emptyState('users', 'No one enrolled yet', 'Add a person, then upload 3–5 clear photos of their face.',
+              `<button class="btn btn-primary" id="empty-add">${icon('plus')}Add your first person</button>`)
+            : emptyState('users', 'No one enrolled yet', 'An administrator adds and enrolls people.');
       list.querySelector('#empty-add')?.addEventListener('click', () => addPerson(load));
     } catch (e) { list.innerHTML = emptyState('alert', 'Could not load people', esc(e.message)); }
   };
 
   actions.querySelector('#q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 200); });
-  actions.querySelector('#add-person').addEventListener('click', () => addPerson(load));
+  actions.querySelector('#add-person')?.addEventListener('click', () => addPerson(load));
   list.addEventListener('click', (e) => { const c = e.target.closest('.person-card'); if (c) openPerson(c.dataset.id, load); });
   await load();
   if (location.hash.includes('new=1')) addPerson(load);
@@ -93,19 +97,20 @@ const readForm = (el) => ({
   notes: el.querySelector('#f-notes').value.trim() || null,
 });
 
-function loginFields(suggested = '') {
+function loginFields(suggested = '', { role = true } = {}) {
+  const roleField = `<div class="field"><label for="u-role">Role</label>
+      <select class="select" id="u-role"><option value="staff">Staff — uses the console</option><option value="admin">Admin — can also manage logins</option></select></div>`;
   return `
     <div class="grid grid-2">
       <div class="field"><label for="u-name">Username</label><input class="input" id="u-name" maxlength="120" autocomplete="off" value="${esc(suggested)}" /></div>
       <div class="field"><label for="u-pass">Password</label><input class="input" id="u-pass" type="password" maxlength="256" autocomplete="new-password" /></div>
     </div>
-    <div class="field"><label for="u-role">Role</label>
-      <select class="select" id="u-role"><option value="staff">Staff — uses the console</option><option value="admin">Admin — can also manage logins</option></select></div>`;
+    ${role ? roleField : ''}`;
 }
 const readLogin = (el) => ({
   username: el.querySelector('#u-name').value.trim(),
   password: el.querySelector('#u-pass').value,
-  role: el.querySelector('#u-role').value,
+  role: el.querySelector('#u-role')?.value || 'staff',
 });
 
 function addPerson(onDone) {
@@ -114,9 +119,11 @@ function addPerson(onDone) {
     <form id="person-form">
       <div class="modal-head"><h2>Add person</h2><p class="small muted">You will add face photos in the next step.</p></div>
       <div class="modal-body">${personForm()}
-        ${admin ? `<fieldset class="fieldset"><legend>Login <span class="muted small">(optional)</span></legend>
-          <p class="small muted" style="margin:0 0 8px">Lets this person sign in with this password, and with their face once photos are added.</p>
-          ${loginFields()}</fieldset>` : ''}</div>
+        ${admin ? `<label class="switch"><input type="checkbox" id="f-make-admin" /> Make admin — can add people, enroll faces,
+          change settings and manage logins. Without this they are staff: they can sign in by face and use the console.</label>
+        <fieldset class="fieldset"><legend>Password login <span class="muted small">(optional)</span></legend>
+          <p class="small muted" style="margin:0 0 8px">Face sign-in works without this once photos are added. Add a username and password if they should also be able to sign in with a password.</p>
+          ${loginFields('', { role: false })}</fieldset>` : ''}</div>
       <div class="modal-foot"><button class="btn" type="button" data-close>Cancel</button>
       <button class="btn btn-primary" type="submit">Continue</button></div>
     </form>`);
@@ -125,16 +132,20 @@ function addPerson(onDone) {
     const body = readForm(m.el);
     if (!body.name) return;
     const login = admin ? readLogin(m.el) : null;
+    const makeAdmin = admin && m.el.querySelector('#f-make-admin').checked;
+    if (login) login.role = makeAdmin ? 'admin' : 'staff';
     if (login && (login.username || login.password) && !(login.username && login.password)) {
       toast('For a login, enter a username and a password — or leave both empty.', 'warning');
       return;
     }
     try {
-      const p = await api.createPerson(body);
-      if (login?.username) {
+      // With a username+password the login is created below; without, "Make admin" asks the server for a face-only one.
+      const p = await api.createPerson({ ...body, make_admin: makeAdmin && !login?.username });
+      if (p.login) toast(`${p.name} added as admin (login “${p.login.username}”, face sign-in once photos are added)`, 'success');
+      else if (login?.username) {
         try {
           await api.createUser({ ...login, display_name: p.name, person_id: p.id });
-          toast(`${p.name} added with login “${login.username}”`, 'success');
+          toast(`${p.name} added${makeAdmin ? ' as admin' : ''} with login “${login.username}”`, 'success');
         } catch (err) { toast(`${p.name} added, but the login was not created: ${err.message}`, 'warning'); }
       } else toast(`${p.name} added`, 'success');
       m.close();
@@ -145,6 +156,7 @@ function addPerson(onDone) {
 
 // ---------------------------------------------------------------- detail drawer
 async function openPerson(id, onChange, { guided = false } = {}) {
+  if (!canEditPeople()) { toast('Only administrators can edit people and their face photos.', 'info'); return; }
   let person;
   try { person = await api.person(id); } catch (e) { toast(e.message, 'error'); return; }
   let cam = null;

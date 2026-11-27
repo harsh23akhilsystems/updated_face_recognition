@@ -75,5 +75,8 @@ export const api = {
   deleteUser: (id) => request(`/auth/users/${id}`, { method: 'DELETE' }),
 };
 
+/** Only admins may add, edit or enroll people and change settings (the server enforces the same rule). */
+export const isAdminRole = (me) => me?.user?.role === 'admin';
+
 /** Admins signed in with a password may manage sign-in accounts (the server enforces the same rule). */
 export const canManageUsers = (me) => me?.user?.role === 'admin' && me?.method === 'password';

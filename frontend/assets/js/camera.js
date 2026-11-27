@@ -60,6 +60,34 @@ export class Camera {
   /** Canvas holding the most recent `grab()` frame (valid until the next grab). */
   get frame() { return this._canvas || null; }
 
+  /**
+   * Guided-scan frame: a small JPEG for `/detect` plus a full-resolution snapshot (`bitmap`) that is only encoded
+   * with `encode()` if the frame is worth keeping. Encoding and uploading a 1280 px JPEG for *every* analysed frame
+   * was most of the scan's per-frame time. `frame` holds the small image, so detection coordinates match it.
+   * Call `bitmap.close?.()` when a snapshot is not kept.
+   */
+  async grabScan(detectSide = 640, quality = 0.8) {
+    const v = this.video;
+    if (!v.videoWidth) return null;
+    const bitmap = window.createImageBitmap ? await createImageBitmap(v) : copyCanvas(v);
+    const s = Math.min(1, detectSide / Math.max(v.videoWidth, v.videoHeight));
+    const w = Math.round(v.videoWidth * s), h = Math.round(v.videoHeight * s);
+    const c = this._canvas || (this._canvas = document.createElement('canvas'));
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', quality));
+    return { blob, width: w, height: h, bitmap };
+  }
+
+  /** JPEG of a `grabScan` snapshot, longer side ≤ maxSide. */
+  async encode(bitmap, maxSide = 1280, quality = 0.92) {
+    const s = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bitmap.width * s); c.height = Math.round(bitmap.height * s);
+    c.getContext('2d').drawImage(bitmap, 0, 0, c.width, c.height);
+    return new Promise((r) => c.toBlob(r, 'image/jpeg', quality));
+  }
+
   /** Returns {blob, width, height}. Downscales so the longer side ≤ maxSide (saves bandwidth, SCRFD runs at 640 anyway). */
   async grab(maxSide = 960, quality = 0.85) {
     const v = this.video;
@@ -72,4 +100,12 @@ export class Camera {
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', quality));
     return { blob, width: w, height: h };
   }
+}
+
+/** Fallback snapshot where createImageBitmap is missing: a canvas copy of the current video frame. */
+function copyCanvas(v) {
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  return c;
 }

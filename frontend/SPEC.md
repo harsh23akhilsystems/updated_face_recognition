@@ -62,35 +62,50 @@ Pages flagged `needsModels` show a notice listing missing model files and the co
   drawer's **Guided capture** button. Config comes from `GET /enrollment/guide`.
 - Mirrored video inside a circle; one ring segment per pose. Active segment pulses, captured ones fill, a thin inner
   arc shows hold progress. A text prompt + arrow says what to do ("Turn a little more to your left", "Move a little
-  closer", "Hold still…"); step chips below read ✓ / ● / pending so state never relies on colour alone.
+  closer", "Good — a little slower"); step chips below read ✓ / ● / pending so state never relies on colour alone.
 - **Video scan, no holding still.** One phase per direction (center → left → right → up → down), each announced by
   voice (browser speech synthesis, `phase_prompts`; 🔊/🔇 toggle remembered in `localStorage` `fg-voice`) and on screen
   with an arrow, plus live coaching ("Keep turning to your left", "Move a little slower", "Move a little closer").
-- Loop: grab a frame (≤ `capture_max_side`, JPEG q 0.92) → `POST /detect` with `size=detect_size` (~60 ms) → framing
-  and quality gates (centre, `min_face_px`, `min_det_score`, `min_sharpness`) → **stillness gate**: head movement
-  since the previous frame (pose change or box shift / face size, per 100 ms, averaged over 2 frame-pairs because
-  still-head landmark jitter is ~0.02–0.03 with spikes to ~0.065) must be ≤ `max_motion` (0.06), else the
-  frame is skipped and the person sees "Hold still for a moment" → the frame goes to the **one** unsaved step it fits
+- Loop (at most `scan_fps` frames/s — faster would analyse the same camera frame twice, and a repeated frame looks
+  perfectly still): `Camera.grabScan` snapshots the video (ImageBitmap) and sends a small JPEG (≤ `scan_frame_side`,
+  q 0.8) to `POST /detect` with `size=detect_size` (~10–20 ms) → framing and quality gates (centre, `min_face_px`
+  judged at the *saved photo's* resolution, `min_det_score`, `min_sharpness`) → **motion gate**: head movement since
+  the previous frame (pose change or box shift / face size, per 100 ms, averaged over 2 frame-pairs) must be ≤
+  `max_motion` (0.12 — a slow turn passes, only fast blur-prone motion is skipped and the person sees "Good — a little
+  slower") → the frame goes to the **one** unsaved step it fits
   best (closest to the range middle; "front" must also be level once the baseline exists, so tilted frames cannot
   win it) and replaces that step's frame if its quality is higher: det score × (sharpness ÷ sharpest frame seen)² ×
-  closeness to range middle × centring × stillness. Relative sharpness matters: absolute Laplacian values vary
+  closeness to range middle × centring × stillness. Only when a frame becomes an angle's best is its snapshot encoded
+  as the full-resolution photo (≤ `capture_max_side`, q 0.92); everything waits for those encodes before checking or
+  saving. Relative sharpness matters: absolute Laplacian values vary
   400–1000 between cameras/faces, so a fixed cap would rate every frame equally sharp.
 - **Clarity signals.** Sharpness = `face_sharpness` from `/detect` (Laplacian of the *inner face* on a 224 px aligned
   crop — background edges such as ceiling lights made blurred faces score high on the old whole-crop measure).
   Stillness = change of a 32×32 grey face thumbnail between consecutive frames (`Camera.frame` canvas), per 100 ms:
-  quality × 1/(1+(diff/`still_diff`)²), and frames above 3×`still_diff` are not used ("Hold still for a moment").
+  quality × 1/(1+(diff/`still_diff`)²), and frames above 3×`still_diff` are not used ("Good — a little slower").
   The camera asks for 30 fps (≈ 33 ms exposure cap) to limit motion blur.
-- A phase ends only `best_window_ms` after all its steps have a frame (time to find a better one). There is **no
-  timeout**: while a direction is unfinished the most specific coaching line is spoken again every `remind_ms`, and the
-  video keeps running. Directions already completed on the way are skipped; after the last direction any phase with a
-  missing angle is revisited. The scan ends — and auto-saves — only when every angle has a frame. The best frontal frame sets the yaw *and* pitch baseline
-  for every other angle (`poseFor` in `guided.js`). A direction unfinished after `relax_after_ms` accepts a shallower angle
-  (inner range edge × `relax_factor`) and judges stillness from the image only, so nobody gets stuck on an angle. Inner arc = phase time; ring segment fills when a step gets its first frame. No video file is kept.
+- **Timed video tour.** Each direction gets up to `phase_ms` (5 s; the inner arc shows its time) and ends early
+  `best_window_ms` after all its angles have a frame. Directions already completed on the way are skipped. The badge
+  shows elapsed / limit (`SCANNING 0:12 / 2:00`); the scan stops as soon as every angle passes the check, and never
+  runs past `max_scan_ms` (2 min) — then the photos captured so far are saved.
+  The best frontal frame sets the yaw *and* pitch baseline for every other angle (`poseFor` in `guided.js`). No video
+  file is kept. Angles still missing afterwards go to the automatic retakes below (no "Retaking" for an angle the
+  operator skipped).
 - **Skip this angle** ends the current phase and allows the scan to finish with that angle missing.
+- **Animation.** Beside the prompt an animated cartoon head (`head-demo.js`, SVG + CSS keyframes `.hd-*`, theme
+  tokens) keeps acting out the current direction — turns left/right with the far ear hiding, chin up/down, a calm
+  blink for "look straight" — with chevrons pointing the way. While scanning a soft light sweeps the circle
+  (`.capture-ring.scanning`), and each newly captured angle flashes the video and floats a "✓ Left" badge
+  (`#g-pop`). `prefers-reduced-motion` shows the head's target pose still and drops the sweeps/pops.
 - **Automatic retakes.** When the scan ends, the chosen photos go to `POST /people/{id}/samples/check` (dry-run
   enroll — the in-scan check uses a smaller detector input and can be more lenient, e.g. side-angle confidence).
-  Any rejected angle is dropped and **scanned again in the same window** (camera stays on, same guide style), with the
-  reasons listed and a spoken tip ("Face the light, and don't turn quite so far"); then re-checked. Only when every
+  Any rejected — or, after the tour, missing — angle is dropped and **scanned again in the same window** (camera stays on, same guide style). For
+  each direction being retaken a **retake coach** covers the video for 1.6 s (`RETAKE_DEMO_MS`): the big animated
+  head acting out that direction, "Turn to your left again", and why in plain words ("The left photo was blurry —
+  move slowly" / "wasn't clear — face the light…" / "was too far away…" / "was missed — move slowly"), also spoken.
+  Frames are ignored while it plays; then that direction gets `retake_phase_ms` (6 s), accepting a shallower angle
+  (inner range edge × `relax_factor`) and judging motion from the image only. Rounds repeat until every angle passes
+  or `max_scan_ms` is reached; then whatever was captured is saved and **Scan missing angles (N)** is offered. Only when every
   angle passes are the photos frozen, celebrated and enrolled. If the save itself still rejects an angle, it is retaken
   the same way. After 3 failed tries for an angle the panel suggests checking the light or **Skip this angle**.
   Photo-limit rejections are not retaken (another photo cannot fix them).

@@ -439,7 +439,84 @@ table.table { width: 100%; border-collapse: collapse; }
 @keyframes seg-pulse { 50% { opacity: .4; } }
 @keyframes capture-flash { from { filter: brightness(2.2); } }
 
+/* ---------- guided capture: animated head, retake coach, capture pop, scan light ---------- */
+.capture-arrow:has(.hd) { width: 72px; height: 72px; min-height: 72px; margin-bottom: 2px; }
+.hd { width: 100%; height: 100%; overflow: visible; display: block; }
+.hd-face { fill: color-mix(in srgb, var(--primary) 14%, var(--surface)); stroke: var(--primary); stroke-width: 1.3; }
+.hd-ear { fill: color-mix(in srgb, var(--primary) 14%, var(--surface)); stroke: var(--primary); stroke-width: 1.1; }
+.hd-hair { fill: var(--primary); }
+.hd-eye { fill: var(--text); transform-box: fill-box; transform-origin: center; }
+.hd-nose, .hd-mouth { fill: none; stroke: var(--text); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+.hd-arrow path { fill: none; stroke: var(--primary); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+  animation: gd-chev 1s linear infinite; }
+.hd-arrow path:nth-child(2) { animation-delay: .2s; }
+.hd-feat, .hd-ear, .hd-head, .hd-hair { transform-box: view-box; transform-origin: 0 0; }
+.hd-left .hd-feat { animation: hd-turn-l 1.9s ease-in-out infinite; }
+.hd-left .hd-hair { animation: hd-hair-l 1.9s ease-in-out infinite; }
+.hd-left .hd-ear-l { animation: hd-ear-hide 1.9s ease-in-out infinite; }
+.hd-left .hd-ear-r { animation: hd-ear-l 1.9s ease-in-out infinite; }
+.hd-right .hd-feat { animation: hd-turn-r 1.9s ease-in-out infinite; }
+.hd-right .hd-hair { animation: hd-hair-r 1.9s ease-in-out infinite; }
+.hd-right .hd-ear-r { animation: hd-ear-hide 1.9s ease-in-out infinite; }
+.hd-right .hd-ear-l { animation: hd-ear-r 1.9s ease-in-out infinite; }
+.hd-up .hd-feat { animation: hd-up 1.9s ease-in-out infinite; }
+.hd-down .hd-feat { animation: hd-down 1.9s ease-in-out infinite; }
+.hd-center .hd-eye { animation: hd-blink 3.2s ease-in-out infinite; }
+.hd-center .hd-head { animation: hd-breathe 3.2s ease-in-out infinite; }
+@keyframes hd-turn-l { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(-6px); } }
+@keyframes hd-turn-r { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(6px); } }
+@keyframes hd-hair-l { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(-1.5px); } }
+@keyframes hd-hair-r { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(1.5px); } }
+@keyframes hd-ear-hide { 0%, 12%, 100% { opacity: 1; } 42%, 72% { opacity: 0; } }
+@keyframes hd-ear-l { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(-2.5px); } }
+@keyframes hd-ear-r { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateX(2.5px); } }
+@keyframes hd-up { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateY(-2.5px) scaleY(.97); } }
+@keyframes hd-down { 0%, 12%, 100% { transform: none; } 42%, 72% { transform: translateY(4.5px) scaleY(.94); } }
+@keyframes hd-blink { 0%, 90%, 100% { transform: none; } 94% { transform: scaleY(.1); } }
+@keyframes hd-breathe { 50% { transform: scale(1.03); } }
+
+/* Retake coach: dims the video and acts out the direction to turn again, with why. */
+.capture-retake { position: absolute; inset: 7.5%; border-radius: 50%; z-index: 3; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 6px; padding: 16%; text-align: center; color: #fff;
+  background: rgba(11, 13, 18, .72); backdrop-filter: blur(3px); animation: retake-in .3s ease-out; }
+.capture-retake strong { font-size: 15px; line-height: 1.25; }
+.capture-retake span { font-size: 12px; line-height: 1.3; color: #d6dae3; }
+.capture-retake-head { width: 54%; aspect-ratio: 1; }
+.capture-retake .hd-face, .capture-retake .hd-ear { fill: #e8ebf2; stroke: #a5b4fc; }
+.capture-retake .hd-hair { fill: #818cf8; }
+.capture-retake .hd-eye { fill: #151923; }
+.capture-retake .hd-nose, .capture-retake .hd-mouth { stroke: #151923; }
+.capture-retake .hd-arrow path { stroke: #fff; }
+.capture-retake.hidden { display: none; }
+@keyframes retake-in { from { opacity: 0; transform: scale(.94); } }
+
+/* "✓ Left" badge that floats up when an angle is captured. */
+.capture-pop { position: absolute; left: 50%; top: 18%; z-index: 2; padding: 4px 10px; border-radius: 999px; font-size: 13px;
+  font-weight: 600; color: #fff; background: var(--success); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); pointer-events: none;
+  transform: translateX(-50%); opacity: 0; }
+.capture-pop.go { animation: capture-pop 1.1s ease-out forwards; }
+@keyframes capture-pop {
+  0% { opacity: 0; transform: translate(-50%, 14px) scale(.7); }
+  18% { opacity: 1; transform: translate(-50%, 0) scale(1.06); }
+  70% { opacity: 1; transform: translate(-50%, -6px) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -18px) scale(1); }
+}
+
+/* Scan light sweeping the circle while the video is analysed. */
+.capture-ring.scanning .capture-video::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 22%;
+  background: linear-gradient(180deg, transparent, rgba(129, 140, 248, .12) 75%, rgba(165, 180, 252, .55) 100%);
+  pointer-events: none; animation: scan-light 2.4s ease-in-out infinite alternate; }
+@keyframes scan-light { from { transform: translateY(-100%); } to { transform: translateY(455%); } }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Reduced motion: the head shows the target pose still instead of acting it out. */
+@media (prefers-reduced-motion: reduce) {
+  .hd-left .hd-feat { transform: translateX(-6px); }
+  .hd-right .hd-feat { transform: translateX(6px); }
+  .hd-up .hd-feat { transform: translateY(-2.5px); }
+  .hd-down .hd-feat { transform: translateY(4.5px); }
+}
+
 
 /* ---------------------------------------------------------------- charts (charts.js) + Model insights page */
 .chart { position: relative; width: 100%; }

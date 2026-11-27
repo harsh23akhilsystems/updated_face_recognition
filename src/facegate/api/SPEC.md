@@ -56,7 +56,7 @@
 | GET | `/people/{id}` | | + `samples[]` {id, det_score, sharpness, face_px, yaw, pitch, has_thumb, models[], created_at} |
 | PATCH | `/people/{id}` | any of name, employee_id, department, notes, active, profile_sample_id | inactive people are never matched; `profile_sample_id` must be one of the person's samples (422) — `null` = automatic (most frontal) |
 | DELETE | `/people/{id}` | | 204; cascades samples + embeddings; events kept with `person_id = NULL` |
-| GET | `/enrollment/guide` | | guided-capture config: `steps[]` {key, prompt, hint, yaw, pitch}, `phase_prompts{hint}`, `voice`, `capture_max_side`, `detect_size`, `best_window_ms`, `max_motion`, `still_diff`, `remind_ms`, `guide_style`, `animations{intro, success}`, `intro_ms`, `max_center_offset`, `auto_submit`, `auto_start_for_new_person`, plus `min_face_px`, `min_det_score`, `min_sharpness`, `max_samples_per_person` |
+| GET | `/enrollment/guide` | | guided-capture config: `steps[]` {key, prompt, hint, yaw, pitch}, `phase_prompts{hint}`, `voice`, `capture_max_side`, `detect_size`, `best_window_ms`, `max_motion`, `still_diff`, `scan_frame_side`, `scan_fps`, `phase_ms`, `retake_phase_ms`, `max_scan_ms`, `relax_factor`, `guide_style`, `animations{intro, success}`, `intro_ms`, `max_center_offset`, `auto_submit`, `auto_start_for_new_person`, plus `min_face_px`, `min_det_score`, `min_sharpness`, `max_samples_per_person` |
 | POST | `/people/{id}/samples` | `images` (repeatable; results returned in upload order) | `{accepted, results:[{filename, accepted, sample_id, reason, warnings, det_score, sharpness, face_px, duplicate_of}], person}` |
 | POST | `/people/{id}/samples/check` | `images` (repeatable) | **dry run** of enroll: same gates and response shape, nothing stored (guided capture checks its chosen photos with it) |
 | POST | `/people/{id}/duplicate-check` | `image` | `{face_found, duplicate_of}` — `duplicate_of` = `{id, name, employee_id, department, cover_sample_id, score}` of a *different* person matching at ≥ `duplicate_threshold`, else `null` |
@@ -92,3 +92,16 @@ curl -s -F image=@door.jpg -F mode=strict -F source=door-1 localhost:8100/api/v1
 The People page uses these routes to create a person's login at registration time. "admin" = role `admin` **and** a
 password session. Face-sign-in framing failures (422) are neither logged nor counted towards lockout (the camera
 sends frames continuously).
+
+## Sign-in switch
+`auth.enabled: false` makes `session_of` (deps.py) return the first active admin with a `password` session for every
+request, so all guarded routes, user management included, work without signing in and `/` never redirects to `/login`.
+
+## Who may do what
+- **Admins only** (`AdminRole` in deps.py, password *or* face session): add/edit/delete people, enroll or delete samples,
+  sample checks, `PUT /settings`, `/admin/reembed`. Staff get 403 and the console hides those controls.
+- **Admins with a password session** (`AdminSession`): sign-in account management under `/auth/users`, and
+  `POST /people` with `make_admin: true` (adds the person plus a face-only admin login, returned as `login`).
+- **Face sign-in is open to every enrolled, active person.** If the matched person has no active login, the first face
+  sign-in creates a `staff` account linked to them (username from the name, random password nobody knows, so face-only
+  until an admin sets one). To block someone, mark the person inactive; removing the login only unlinks it.

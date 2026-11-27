@@ -43,6 +43,14 @@ the operator must do.
 **Recognition** (Live page / `/recognize`) has no liveness check: a printed photo or a phone screen can be
 recognised. Do not use it as the sole factor for physical access control; use `strict` mode plus a badge/PIN.
 
+**Sign-in can be switched off** with `auth.enabled: false`: there is no login page and every request acts as the
+first admin account, from any machine that can reach the port (the server binds `0.0.0.0`). Use it only for local
+single-user work; set it back to `true` (and bind `127.0.0.1` or firewall the port) before anyone else is on the network.
+
+**Who can sign in by face:** every *enrolled, active* person. Their first face sign-in creates a `staff` login
+automatically, so enrolling someone is the same as giving them console access, and only admins can enroll. Staff can
+view and run recognition but cannot add or change people or settings. To revoke access, mark the person inactive.
+
 **Face sign-in** can use a passive single-frame liveness model (MiniFAS, `auth.liveness`). Put
 `face_antispoof_minifas_int8.onnx` (github.com/suriAI/face-antispoof-onnx, Apache-2.0) in `models/`. **If the file
 is missing, face sign-in still works without liveness** — the Overview page shows the model as missing and every

@@ -139,9 +139,9 @@ def test_face_login_rejections(anon):
     enroll_linked(anon, 1, "erin")
     # someone not in the gallery
     assert anon.post("/auth/face", files=image(2, 1)).status_code == 401
-    # enrolled in the gallery but with no linked account
-    pid = anon.app.state.service.store.create_person("No Account")["id"]
-    anon.app.state.service.enroll(pid, [("a.png", face_image(3, 1))])
+    # enrolled, but the person is marked inactive (how an admin blocks face sign-in)
+    pid = enroll_linked(anon, 3, "inactive")
+    anon.app.state.service.store.update_person(pid, active=False)
     assert anon.post("/auth/face", files=image(3, 2)).status_code == 401
     # framing problem → guidance (422) with the face box for the overlay; neither counted nor logged
     r = anon.post("/auth/face", files=image(1, 1, faces=2))
@@ -150,6 +150,55 @@ def test_face_login_rejections(anon):
     outcomes = [e["outcome"] for e in anon.app.state.auth.events() if e["method"] == "face"]
     assert outcomes == ["failed", "failed"]
     assert anon.get("/api/v1/people").status_code == 401
+
+
+def test_any_enrolled_person_can_sign_in_by_face(anon):
+    """No account needed beforehand: the first face sign-in creates a face-only staff login linked to the person."""
+    svc = anon.app.state.service
+    pid = svc.store.create_person("Mia Wong")["id"]
+    svc.enroll(pid, [(f"{i}.png", face_image(3, i + 1)) for i in range(3)])
+    r = anon.post("/auth/face", files=image(3, 2))
+    assert r.status_code == 200, r.text
+    me = anon.get("/auth/me").json()
+    assert me["method"] == "face" and me["user"]["role"] == "staff" and me["user"]["person_id"] == pid
+    assert me["user"]["username"] == "MiaWong"
+    anon.post("/auth/logout")
+    assert anon.post("/auth/face", files=image(3, 4)).status_code == 200  # same account reused, not duplicated
+    assert sum(u["person_id"] == pid for u in anon.app.state.auth.list_users()) == 1
+
+
+def test_only_admins_change_people_and_settings(service):
+    with signed_in_client(service, "sam", role="staff") as c:
+        assert c.get("/api/v1/people").status_code == 200  # staff can still look
+        r = c.post("/api/v1/people", json={"name": "Nope"})
+        assert r.status_code == 403 and "administrators" in r.json()["detail"]
+        pid = c.app.state.service.store.create_person("Existing")["id"]
+        assert c.patch(f"/api/v1/people/{pid}", json={"name": "X"}).status_code == 403
+        assert c.delete(f"/api/v1/people/{pid}").status_code == 403
+        assert c.post(f"/api/v1/people/{pid}/samples", files={"images": image(1)["image"]}).status_code == 403
+        assert c.put("/api/v1/settings", json={"margin": 0.1}).status_code == 403
+        c.app.state.auth.create_user("boss", TEST_PASSWORD, role="admin")
+        assert c.post("/auth/login", json={"username": "boss", "password": TEST_PASSWORD}).status_code == 200
+        assert c.post("/api/v1/people", json={"name": "Yes"}).status_code == 201
+        assert c.put("/api/v1/settings", json={"margin": 0.1}).status_code == 200
+
+
+def test_add_person_as_admin(service):
+    with signed_in_client(service, "boss") as c:
+        r = c.post("/api/v1/people", json={"name": "Ada King", "make_admin": True})
+        assert r.status_code == 201, r.text
+        login = r.json()["login"]
+        assert login["role"] == "admin" and login["username"] == "AdaKing" and login["person_id"] == r.json()["id"]
+        plain = c.post("/api/v1/people", json={"name": "Bo"}).json()
+        assert "login" not in plain  # staff by default: their login appears on first face sign-in
+        # a face-signed-in admin may add people but not grant admin (account management needs a password session)
+        c.post("/auth/logout")
+        svc = c.app.state.service
+        svc.enroll(r.json()["id"], [(f"{i}.png", face_image(5, i + 1)) for i in range(3)])
+        assert c.post("/auth/face", files=image(5, 2)).status_code == 200
+        assert c.post("/api/v1/people", json={"name": "Cy"}).status_code == 201
+        denied = c.post("/api/v1/people", json={"name": "Di", "make_admin": True})
+        assert denied.status_code == 403 and "password" in denied.json()["detail"]
 
 
 def test_face_lockout_per_client(anon):

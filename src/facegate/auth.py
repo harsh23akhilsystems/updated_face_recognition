@@ -171,6 +171,22 @@ class AuthService:
     def get_by_username(self, username: str) -> User | None:
         return _user(self._one("SELECT * FROM users WHERE username = ? AND active = 1", (username.strip(),)))
 
+    def account_for_person(self, person_id: str, role: str = "staff") -> User:
+        """Login linked to a gallery person: made on their first face sign-in, or by "Make admin" when adding them.
+
+        The password is random and never shown, so the account is face-only until an admin sets a password.
+        """
+        person = self.face.store.get_person(person_id) or {}
+        base = "".join(ch for ch in (person.get("name") or "person") if ch.isalnum() or ch in "._-") or "person"
+        username, n = base, 2
+        while self._one("SELECT 1 FROM users WHERE username = ?", (username,)):
+            username, n = f"{base}{n}", n + 1
+        return self.create_user(username, secrets.token_urlsafe(24), person.get("name"), role, person_id)
+
+    def default_admin(self) -> User | None:
+        """The account every request acts as when ``auth.enabled`` is false."""
+        return _user(self._one("SELECT * FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1"))
+
     def list_users(self) -> list[dict[str, Any]]:
         rows = self._all(
             "SELECT u.*, p.name AS person_name FROM users u LEFT JOIN people p ON p.id = u.person_id"
@@ -422,20 +438,18 @@ class AuthService:
             res = self.face.matcher.identify(face.embeddings, self.cfg.face_mode, self.cfg.face_threshold)
         mode = self.face.matcher.effective_mode(pipeline.model_names, self.cfg.face_mode)
         info.update(self.face.decision_record(face, res, mode) | {"liveness": lv_note})
-        user = None
+        user, created = None, False
         if res.status == "match" and res.person_id:
+            # Every enrolled person may sign in by face; the first time creates their staff login. To stop someone,
+            # mark the person inactive (never matched) — removing the login only unlinks it, so it comes back.
             user = _user(self._one("SELECT * FROM users WHERE person_id = ? AND active = 1", (res.person_id,)))
             if user is None:
-                info["outcome"] = "no_account"
-                info["explanation"] = (
-                    f"Recognised as {info.get('person') or 'an enrolled person'}, but no active login is linked to "
-                    "that person — link one on the People page."
-                )
+                user, created = self.account_for_person(res.person_id), True
         if user is None:
             why = f"{res.status}" if res.status != "match" else "matched person has no linked account"
             self.log("face", "failed", reason=f"{why}; {lv_note}", score=res.score, client=client)
             raise AuthError(401, "Face not recognised. Try again or sign in with your password.")
-        note = lv_note
+        note = f"{lv_note}; staff account created on first face sign-in" if created else lv_note
         if self._should_learn(res.score, lv):
             try:
                 if self.face.learn_from_sign_in(res.person_id, face):

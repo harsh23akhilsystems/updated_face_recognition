@@ -43,13 +43,14 @@ The console's guided capture calls `GET /enrollment/guide` for the pose `steps` 
 `sharpness` and `pose {yaw, pitch}`) on the live video with a small detector input (`detect_size`) while a voice
 walks the person through each direction (`phase_prompts`). Every frame that is centred (`max_center_offset`) and
 passes the gates competes for each step whose yaw/pitch range it fits; the best frame per step is enrolled when the
-scan ends — only once every step has a frame (`best_window_ms` after a direction's steps are found; unfinished
-directions are re-announced every `remind_ms`, never skipped automatically).
+scan ends. The scan is a timed tour (`phase_ms` per direction, ending early `best_window_ms` after its steps are
+found); missing or rejected angles are retaken afterwards (`retake_phase_ms` per direction) until all pass or
+`max_scan_ms` (2 min) is reached.
 All photos then go through `enroll` unchanged — guided capture adds no server-side bypass.
 Each step: `key`, `prompt`, `hint` (center/left/right/up/down), `yaw` and `pitch` as `[min, max]` or `null`.
 `yaw` ≈ tan(angle), + = person turned to *their* left; − `pitch` = chin up. Except for `front` (absolute yaw), both
 are measured from that person's own frontal capture, so left and right need the same turn even if the face rests
-slightly turned. Defaults: front, slight left, left, slight right, right, chin up, chin down (7 photos).
+slightly turned. Defaults: front, slight left, left, slight right, right, chin up, chin down (7 photos). Chin up is deliberately easy (pitch ≤ −0.03 from frontal): landmark pitch moves only ≈ −0.05 on a normal chin-up.
 
 ## Recognition & events (`FaceService.recognize`)
 - Uses `effective_mode` (falls back if a model is missing).

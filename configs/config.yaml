@@ -73,33 +73,42 @@ enrollment:
   # − pitch = chin up. Except for `front` (absolute yaw = looking at the camera), yaw and pitch are measured from the
   # person's own frontal frame. Ranges are [min, max]; omit a key to not check it. Lower the inner edges (0.32 / 0.08)
   # if people cannot reach an angle; raise them if side photos still look too frontal.
+  # Up is deliberately easy (-0.03): the landmark pitch barely moves on a chin-up (a normal one measured ≈ -0.05
+  # against +0.2 for chin-down), so the old -0.08 was only reached by tilting far back. Measured on our gallery,
+  # leaving the up photo out changed normal-frame scores by ≤ 0.07 (avg ≈ 0.005).
   guided:
     auto_start_for_new_person: true   # open guided capture right after "Add person → Continue"
     auto_submit: true                 # enroll the best frames as soon as the scan ends
     voice: true                       # speak the instructions (console has a mute button)
-    capture_max_side: 1280            # resolution of analysed / enrolled frames
+    capture_max_side: 1280            # resolution of the enrolled photos (only frames worth keeping are encoded)
+    scan_frame_side: 800              # analysed frames sent to /detect: smaller = more frames per second = faster scan
+    scan_fps: 15                      # max analysed frames per second (above the camera's rate frames repeat and look still)
     detect_size: 384                  # detector input for the scan loop: ~3x faster than 640, fine for close faces
-    best_window_ms: 1200              # after a direction's angles are found, keep looking this long for a sharper frame
-    max_motion: 0.06                  # frames where the head moved more than this per 100 ms (2-frame average) are
-                                      # skipped as motion-blurred. Still-head jitter is ~0.02–0.03; raise if "Hold still"
-                                      # never clears on a noisy camera, lower for stricter stillness
+    best_window_ms: 500               # after a direction's angles are found, keep looking this long for a sharper frame
+    max_motion: 0.12                  # frames where the head moved more than this per 100 ms (2-frame average) are
+                                      # skipped as motion-blurred. Still-head jitter is ~0.02–0.03, a slow turn ~0.05–0.1:
+                                      # slow movement is allowed (the sharpest frame wins); lower for stricter stillness
     still_diff: 0.012                 # image stillness: face-thumbnail change per 100 ms at which a frame's score
                                       # halves (>3x = never used). Still ≈ 0.009, slow drift ≈ 0.016, turning ≈ 0.08.
                                       # Raise to 0.02 on a noisy/dark camera if "Hold still" never clears
-    remind_ms: 4000                   # direction not finished yet? repeat the (more specific) instruction this often.
-                                      # The scan never moves on by itself: video stays on until every angle has a photo
-    relax_after_ms: 6000              # a direction still unfinished after this long accepts a shallower angle: the
-    relax_factor: 0.6                 # inner edge of each missing range × this (left 0.32 → 0.19, chin 0.08 → 0.05)
+    phase_ms: 5000                    # first pass: each direction gets up to this long (moves on as soon as its
+                                      # angles are caught)
+    retake_phase_ms: 6000             # per direction when an angle is missing or its photo was rejected (blurry …);
+                                      # the animated head shows the direction again first. Retakes repeat until
+                                      # every angle has a good photo …
+    max_scan_ms: 120000               # … or until 2 minutes have passed; then whatever was captured is saved
+    relax_factor: 0.6                 # retakes accept a shallower angle: inner edge of each missing range × this
+                                      # (left 0.32 → 0.19, chin 0.08 → 0.05)
     max_center_offset: 0.22           # face centre must be within this fraction of the frame from the middle
     phase_prompts:                    # spoken + shown for each direction
       center: "Look straight at the camera"
-      left: "Slowly turn your head to your left"
-      right: "Now slowly turn your head to your right"
-      up: "Look straight, and tilt your chin up"
-      down: "Now tilt your chin down"
+      left: "Slowly turn left"
+      right: "Now slowly turn right"
+      up: "Lift your chin slightly"
+      down: "Chin down"
     guide_style: dot                  # dot | hold | faceid | avatar | points (default; the scan window has a picker)
     animations:                       # Lottie JSON files under frontend/assets/ ("" = off); see assets/anim/README.md
-      intro: anim/face-scan.json      # "turn your head like this", shown once per browser session before the scan
+      intro: ""                       # off: the animated head beside the prompt shows each move (was anim/face-scan.json)
       success: anim/success.json      # plays when every angle is captured
     intro_ms: 2500
     steps:
@@ -108,7 +117,7 @@ enrollment:
       - {key: left,         prompt: "Keep turning to your left",             hint: left,  yaw: [0.32, 0.90],   pitch: [-0.18, 0.18]}
       - {key: right_slight, prompt: "Turn slightly to your right",           hint: right, yaw: [-0.30, -0.14], pitch: [-0.15, 0.15]}
       - {key: right,        prompt: "Keep turning to your right",            hint: right, yaw: [-0.90, -0.32], pitch: [-0.18, 0.18]}
-      - {key: up,           prompt: "Look straight, then tilt your chin up", hint: up,    yaw: [-0.25, 0.25],  pitch: [-1.0, -0.08]}
+      - {key: up,           prompt: "Lift your chin slightly",               hint: up,    yaw: [-0.30, 0.30],  pitch: [-1.0, -0.03]}
       - {key: down,         prompt: "Now tilt your chin down",               hint: down,  yaw: [-0.25, 0.25],  pitch: [0.08, 1.0]}
 
 events:
@@ -124,6 +133,7 @@ api:
 auth:
   # Console sign-in. First start creates user "admin" with a random password written to
   # data/initial_admin_credentials.txt — sign in, then delete that file. Manage users with `facegate user …`.
+  enabled: true                       # false = no login page, everyone acts as admin (local use only; see SECURITY.md)
   session_hours: 8
   cookie_name: fg_session
   cookie_secure: false                # set true when served over HTTPS

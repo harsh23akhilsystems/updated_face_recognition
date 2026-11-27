@@ -1,7 +1,7 @@
 // Settings: matching mode, per-model thresholds, uncertainty margin and activity logging.
 // Changes apply instantly on the server and persist to data/settings.json.
 
-import { api } from '../api.js';
+import { api, isAdminRole } from '../api.js';
 import { esc, icon, loadingRow, MODEL_COLOR, MODEL_LABEL, toast } from '../ui.js';
 
 export const title = 'Settings';
@@ -26,7 +26,7 @@ const slider = (key, label, value, hint, color, min = 0, max = 0.8, step = 0.01)
 
 export function render() { return `<div id="settings">${loadingRow(300)}</div>`; }
 
-export async function mounted(root) {
+export async function mounted(root, state) {
   let s;
   try { s = await api.settings(); } catch (e) { root.querySelector('#settings').textContent = e.message; return; }
   const avail = s.available_models;
@@ -79,8 +79,13 @@ export async function mounted(root) {
   }));
   root.querySelectorAll('input[type=range]').forEach((r) => r.addEventListener('input', () => { r.nextElementSibling.textContent = Number(r.value).toFixed(2); markDirty(); }));
   $('#log').addEventListener('change', markDirty); $('#cooldown').addEventListener('input', markDirty);
-  $('#reset').addEventListener('click', () => mounted(root));
+  $('#reset').addEventListener('click', () => mounted(root, state));
 
+  if (!isAdminRole(state?.me)) {  // staff can look but not change; the server refuses the PUT anyway
+    root.querySelectorAll('input, button').forEach((x) => { x.disabled = true; });
+    $('#dirty').textContent = 'Only administrators can change settings.';
+    return;
+  }
   $('#save').addEventListener('click', async () => {
     const patch = { mode, thresholds: {}, log_recognitions: $('#log').checked, cooldown_seconds: Number($('#cooldown').value) };
     root.querySelectorAll('input[type=range]').forEach((r) => {

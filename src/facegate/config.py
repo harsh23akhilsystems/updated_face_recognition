@@ -89,7 +89,7 @@ def _default_steps() -> list[GuidedStepCfg]:
         s(key="left", prompt="Keep turning to your left", hint="left", yaw=(0.32, 0.90), pitch=(-0.18, 0.18)),
         s(key="right_slight", prompt="Turn slightly to your right", hint="right", yaw=(-.30, -.14), pitch=(-.15, .15)),
         s(key="right", prompt="Keep turning to your right", hint="right", yaw=(-0.90, -0.32), pitch=(-0.18, 0.18)),
-        s(key="up", prompt="Look straight, then tilt your chin up", hint="up", yaw=(-0.25, 0.25), pitch=(-1.0, -0.08)),
+        s(key="up", prompt="Lift your chin slightly", hint="up", yaw=(-0.30, 0.30), pitch=(-1.0, -0.03)),
         s(key="down", prompt="Now tilt your chin down", hint="down", yaw=(-0.25, 0.25), pitch=(0.08, 1.0)),
     ]
 
@@ -97,10 +97,10 @@ def _default_steps() -> list[GuidedStepCfg]:
 def _default_phase_prompts() -> dict[str, str]:
     return {
         "center": "Look straight at the camera",
-        "left": "Slowly turn your head to your left",
-        "right": "Now slowly turn your head to your right",
-        "up": "Look straight, and tilt your chin up",
-        "down": "Now tilt your chin down",
+        "left": "Slowly turn left",
+        "right": "Now slowly turn right",
+        "up": "Lift your chin slightly",
+        "down": "Chin down",
     }
 
 
@@ -112,17 +112,24 @@ class GuidedCaptureCfg(BaseModel):
     auto_start_for_new_person: bool = True
     auto_submit: bool = True
     voice: bool = True  # spoken instructions (browser speech synthesis); the console has a mute toggle
-    capture_max_side: int = Field(default=1280, ge=320)
+    capture_max_side: int = Field(default=1280, ge=320)  # enrolled photo size (only kept frames are encoded at this)
+    scan_frame_side: int = Field(default=800, ge=160, le=1280)  # frames sent to /detect during the scan
+    # Analysed frames per second at most. Above the camera's own rate the same frame is analysed twice and looks
+    # perfectly still (diff 0), which would let a blurred frame through the stillness check.
+    scan_fps: int = Field(default=15, ge=1, le=30)
     detect_size: int = Field(default=384, ge=96, le=1280)
-    best_window_ms: int = Field(default=1200, ge=0)  # keep looking for a sharper frame this long after a phase fills
-    max_motion: float = Field(default=0.06, gt=0)  # head movement per 100 ms above which a frame is too blurry to use
+    best_window_ms: int = Field(default=500, ge=0)  # keep looking for a sharper frame this long after a phase fills
+    max_motion: float = Field(default=0.12, gt=0)  # head movement per 100 ms above which a frame is too blurry to use
     # Face-thumbnail change per 100 ms (32×32 grey, 0..1) at which a frame's score halves; > 3× is never used.
     # Measured: still head ≈ 0.008–0.010, slow drift ≈ 0.016, moving ≈ 0.04, turning ≈ 0.08.
     still_diff: float = Field(default=0.012, gt=0)
-    remind_ms: int = Field(default=4000, ge=1000)  # repeat the spoken instruction while a direction is unfinished
-    # A direction still unfinished after relax_after_ms accepts a shallower angle: the inner edge (the one nearest
+    # Timed tour: each direction gets phase_ms (ends early once its angles are caught); the scan never waits.
+    phase_ms: int = Field(default=5000, ge=500)
+    retake_phase_ms: int = Field(default=6000, ge=500)  # per direction when retaking a missing/rejected angle
+    # Retakes repeat until every angle has a good photo, but the whole scan stops after this; what it has is saved.
+    max_scan_ms: int = Field(default=120_000, ge=10_000)
+    # Retake rounds accept a shallower angle: the inner edge (the one nearest
     # straight-ahead) of each missing step's range is multiplied by relax_factor. Nobody gets stuck on an angle.
-    relax_after_ms: int = Field(default=6000, ge=0)
     relax_factor: float = Field(default=0.6, gt=0, le=1)
     max_center_offset: float = Field(default=0.22, ge=0, le=0.5)
     phase_prompts: dict[str, str] = Field(default_factory=_default_phase_prompts)
@@ -131,7 +138,7 @@ class GuidedCaptureCfg(BaseModel):
     guide_style: Literal["dot", "hold", "faceid", "avatar", "points"] = "dot"
     # Lottie JSON under frontend/assets/ (empty string = off). Missing files are skipped by the console.
     animations: dict[str, str] = Field(
-        default_factory=lambda: {"intro": "anim/face-scan.json", "success": "anim/success.json"}
+        default_factory=lambda: {"intro": "", "success": "anim/success.json"}
     )
     intro_ms: int = Field(default=2500, ge=0)  # how long the intro animation plays (once per browser session)
     steps: list[GuidedStepCfg] = Field(default_factory=_default_steps, min_length=1)
@@ -197,6 +204,8 @@ class AdaptiveCfg(BaseModel):
 
 
 class AuthCfg(BaseModel):
+    # False = no sign-in at all: every request acts as the first admin (local single-user use only, see SECURITY.md).
+    enabled: bool = True
     session_hours: int = 8
     cookie_name: str = "fg_session"
     cookie_secure: bool = False  # set true behind HTTPS so the session cookie is never sent in clear text

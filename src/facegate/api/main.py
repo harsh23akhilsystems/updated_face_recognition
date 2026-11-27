@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 
 from facegate import __version__
 from facegate.api import auth_routes
-from facegate.api.deps import Auth, Svc, current_session, read_image, session_of
+from facegate.api.deps import AdminRole, Auth, Svc, current_session, read_image, session_of
 from facegate.api.schemas import PersonCreate, PersonUpdate, RuntimeSettingsPatch
 from facegate.auth import AuthService
 from facegate.config import MatchMode, get_settings
@@ -67,7 +67,7 @@ def get_runtime_settings(svc: Svc) -> dict:
 
 
 @router.put("/settings", tags=["system"])
-def put_runtime_settings(body: RuntimeSettingsPatch, svc: Svc) -> dict:
+def put_runtime_settings(body: RuntimeSettingsPatch, svc: Svc, _: AdminRole) -> dict:
     return svc.update_runtime_settings(body.model_dump(exclude_none=True))
 
 
@@ -78,7 +78,7 @@ def insights(svc: Svc) -> dict:
 
 
 @router.post("/admin/reembed", tags=["system"])
-def reembed(svc: Svc) -> dict:
+def reembed(svc: Svc, _: AdminRole) -> dict:
     require_ready(svc)
     return svc.reembed()
 
@@ -126,11 +126,17 @@ def list_people(svc: Svc, q: str | None = None) -> list[dict]:
 
 
 @router.post("/people", status_code=201, tags=["people"])
-def create_person(body: PersonCreate, svc: Svc) -> dict:
+def create_person(body: PersonCreate, svc: Svc, auth: Auth, s: AdminRole) -> dict:
+    if body.make_admin and s[1] != "password":  # granting admin is account management: same rule as /auth/users
+        raise HTTPException(403, "Sign in with your password to make someone an admin.")
     try:
-        return svc.store.create_person(**body.model_dump())
+        person = svc.store.create_person(**body.model_dump(exclude={"make_admin"}))
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, _employee_taken(svc, body.employee_id)) from exc
+    if body.make_admin:
+        user = auth.account_for_person(person["id"], role="admin")
+        person = person | {"login": user.public()}
+    return person
 
 
 def _employee_taken(svc: FaceService, employee_id: str | None) -> str:
@@ -152,7 +158,7 @@ def get_person(pid: str, svc: Svc) -> dict:
 
 
 @router.patch("/people/{pid}", tags=["people"])
-def update_person(pid: str, body: PersonUpdate, svc: Svc) -> dict:
+def update_person(pid: str, body: PersonUpdate, svc: Svc, _: AdminRole) -> dict:
     _person_or_404(svc, pid)
     sid = body.profile_sample_id
     if sid and not any(s["id"] == sid for s in svc.store.list_samples(pid)):
@@ -164,7 +170,7 @@ def update_person(pid: str, body: PersonUpdate, svc: Svc) -> dict:
 
 
 @router.delete("/people/{pid}", status_code=204, tags=["people"])
-def delete_person(pid: str, svc: Svc) -> Response:
+def delete_person(pid: str, svc: Svc, _: AdminRole) -> Response:
     if not svc.store.delete_person(pid):
         raise HTTPException(404, "Person not found")
     return Response(status_code=204)
@@ -188,25 +194,25 @@ def _enroll_uploads(svc: FaceService, pid: str, images: list[UploadFile], dry_ru
 
 
 @router.post("/people/{pid}/samples", tags=["people"])
-def enroll(pid: str, svc: Svc, images: list[UploadFile] = File(...)) -> dict:
+def enroll(pid: str, svc: Svc, _: AdminRole, images: list[UploadFile] = File(...)) -> dict:
     return _enroll_uploads(svc, pid, images, dry_run=False)
 
 
 @router.post("/people/{pid}/samples/check", tags=["people"])
-def check_samples(pid: str, svc: Svc, images: list[UploadFile] = File(...)) -> dict:
+def check_samples(pid: str, svc: Svc, _: AdminRole, images: list[UploadFile] = File(...)) -> dict:
     """Run every enrollment gate on the photos without storing anything (same response shape as enroll)."""
     return _enroll_uploads(svc, pid, images, dry_run=True)
 
 
 @router.post("/people/{pid}/duplicate-check", tags=["people"])
-def duplicate_check(pid: str, svc: Svc, image: UploadFile = File(...)) -> dict:
+def duplicate_check(pid: str, svc: Svc, _: AdminRole, image: UploadFile = File(...)) -> dict:
     require_ready(svc)
     _person_or_404(svc, pid)
     return svc.check_duplicate(read_image(svc, image), pid)
 
 
 @router.delete("/people/{pid}/samples/{sid}", status_code=204, tags=["people"])
-def delete_sample(pid: str, sid: str, svc: Svc) -> Response:
+def delete_sample(pid: str, sid: str, svc: Svc, _: AdminRole) -> Response:
     if not svc.store.delete_sample(sid, person_id=pid):
         raise HTTPException(404, "Sample not found")
     return Response(status_code=204)

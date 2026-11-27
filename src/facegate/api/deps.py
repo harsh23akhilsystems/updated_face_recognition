@@ -43,6 +43,9 @@ def client_id(request: Request) -> str:
 
 
 def session_of(request: Request, auth: AuthService) -> tuple[User, str] | None:
+    if not auth.cfg.enabled:  # sign-in switched off: act as the admin with full (password-level) rights
+        admin = auth.default_admin()
+        return (admin, "password") if admin else None
     return auth.session_user(request.cookies.get(auth.cfg.cookie_name))
 
 
@@ -54,6 +57,19 @@ def current_session(request: Request, auth: Auth) -> tuple[User, str]:
 
 
 Session = Annotated[tuple[User, str], Depends(current_session)]
+
+
+def admin_role(s: Session) -> tuple[User, str]:
+    """Adding, editing and enrolling people (and changing matching settings) is for admins only.
+
+    Unlike ``admin_session`` a face session is enough: these actions don't touch sign-in accounts or passwords.
+    """
+    if not s[0].is_admin:
+        raise HTTPException(403, "Only administrators can add or change people and settings.")
+    return s
+
+
+AdminRole = Annotated[tuple[User, str], Depends(admin_role)]
 
 
 def admin_session(s: Session) -> tuple[User, str]:

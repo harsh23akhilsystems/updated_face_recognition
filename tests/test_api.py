@@ -113,9 +113,11 @@ def test_enrollment_guide_matches_enroll_gates(client, settings):
     assert g["max_samples_per_person"] == settings.enrollment.max_samples_per_person
     assert all({"key", "prompt", "hint", "yaw", "pitch"} <= set(s) for s in g["steps"])
     assert set(g["phase_prompts"]) >= {s["hint"] for s in g["steps"]}
-    assert g["remind_ms"] >= 1000 and g["best_window_ms"] >= 0
-    for path in g["animations"].values():  # configured Lottie files must exist (console serves them from /assets)
+    assert g["phase_ms"] >= 500 and g["retake_phase_ms"] >= 500 and g["best_window_ms"] >= 0
+    assert g["max_scan_ms"] >= 10000
+    for path in filter(None, g["animations"].values()):  # configured Lottie files ("" = off) must exist
         assert client.get(f"/assets/{path}").status_code == 200
+    assert "export function headDemo" in client.get("/assets/js/head-demo.js").text
     assert client.get("/assets/vendor/lottie/lottie_light.min.js").status_code == 200
     styles_js = client.get("/assets/js/guide-styles.js").text  # default style must exist in the console's STYLES
     assert f"id: '{g['guide_style']}'" in styles_js
