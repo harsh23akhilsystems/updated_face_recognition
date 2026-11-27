@@ -1,12 +1,12 @@
 # CLAUDE.md — working in this repo
 
 FaceGate: workplace face recognition — SCRFD detection, ArcFace + AdaFace recognition (ONNX Runtime),
-SQLite gallery, FastAPI backend, no-build web console. Read `README.md`, then `ARCHITECTURE.md`
+MongoDB gallery (`make mongo`), FastAPI backend, no-build web console. Read `README.md`, then `ARCHITECTURE.md`
 and the `SPEC.md` inside the folder you are changing (map in `PRODUCT_SPEC.md`).
 
 ## Commands
 - Python lives in `.venv` (3.12, created with `uv`). Always use `.venv/bin/python` / `make`.
-- `make install` → `make models` → `make serve` (http://localhost:8100). `make test` and `make lint` before finishing.
+- `make install` → `make models` → `make mongo` → `make serve` (http://localhost:8100). `make test` and `make lint` before finishing.
 - AdaFace needs `make install-export` + `make adaface ADAFACE_CKPT=…` (torch is export-only, never a runtime dep).
 
 ## Skills (`.claude/skills/`)
@@ -35,5 +35,6 @@ and the `SPEC.md` inside the folder you are changing (map in `PRODUCT_SPEC.md`).
 - Tests use a temp config via `FG_CONFIG` / `FG_ROOT` and a `FakePipeline` (tests/conftest.py); they never touch `data/`.
   Use PNG (not JPEG) in API tests — fake identities are encoded in exact pixel values.
 - `onnx` is only installed with the `export` extra; `_detect_normalisation` must work without it.
+- Tests run on `mongomock` (in-memory); `make test-mongo` runs them against the real server in throw-away databases.
 - `getUserMedia` only works on `localhost` or HTTPS.
 - InsightFace / AdaFace pretrained weights are research-licensed — flag this whenever deployment comes up.

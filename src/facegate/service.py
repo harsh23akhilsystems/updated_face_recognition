@@ -59,7 +59,7 @@ class FaceService:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> FaceService:
-        return cls(settings, FacePipeline.from_settings(settings), GalleryStore(settings.database_path))
+        return cls(settings, FacePipeline.from_settings(settings), GalleryStore.from_settings(settings))
 
     # ------------------------------------------------------------------ runtime settings
     def _apply_runtime_overrides(self) -> None:

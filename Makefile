@@ -8,7 +8,7 @@ ADAFACE_CKPT ?= models/adaface_ir101_webface12m.ckpt
 ADAFACE_ARCH ?= ir_101
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-export models models-commercial adaface serve dev test lint format status evaluate benchmark enroll-dir clean
+.PHONY: help install install-export models models-commercial adaface mongo migrate-mongo serve dev test test-mongo lint format status evaluate benchmark enroll-dir clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n",$$1,$$2}'
@@ -28,6 +28,13 @@ models-commercial: ## Download YuNet + SFace + AuraFace (commercially usable lic
 
 adaface: ## Convert ADAFACE_CKPT to models/adaface_ir101_webface12m.onnx (needs install-export)
 	$(PY) scripts/export_adaface_onnx.py --ckpt $(ADAFACE_CKPT) --arch $(ADAFACE_ARCH) --out models/adaface_ir101_webface12m.onnx
+
+mongo: ## Start MongoDB 7 in Docker (localhost:27017, data in the facegate-mongo volume, restarts on boot)
+	@docker start facegate-mongo 2>/dev/null || docker run -d --name facegate-mongo --restart unless-stopped \
+		-p 127.0.0.1:27017:27017 -v facegate-mongo:/data/db mongo:7
+
+migrate-mongo: ## Copy the old SQLite gallery (data/facegate.db) into MongoDB (add ARGS=--replace to overwrite)
+	PYTHONPATH=src $(PY) scripts/migrate_sqlite_to_mongo.py $(ARGS)
 
 serve: ## Run API + console at http://localhost:$(PORT)
 	$(PY) -m uvicorn facegate.api.main:app --host $(HOST) --port $(PORT)
@@ -49,6 +56,9 @@ benchmark: ## Speed/memory of every model; with DATA=<root>/<person>/*.jpg also 
 
 test: ## Run the test-suite
 	$(PY) -m pytest
+
+test-mongo: ## Run the test-suite against the real MongoDB (throw-away databases, dropped afterwards)
+	FG_TEST_MONGO_URI=mongodb://localhost:27017 $(PY) -m pytest
 
 lint: ## Static checks
 	$(PY) -m ruff check src tests scripts

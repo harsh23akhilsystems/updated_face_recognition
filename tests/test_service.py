@@ -165,7 +165,7 @@ def test_commercial_models_work_as_single_modes_and_fusion(settings):
     from tests.conftest import FakePipeline
 
     settings.recognizers = {"sface": RecognizerCfg(file="s.onnx"), "auraface": RecognizerCfg(file="r.onnx")}
-    svc = FaceService(settings, FakePipeline(models=("sface", "auraface")), GalleryStore(settings.database_path))
+    svc = FaceService(settings, FakePipeline(models=("sface", "auraface")), GalleryStore.from_settings(settings))
     try:
         alice = _enroll(svc, "Alice", 1)
         _enroll(svc, "Bob", 2)

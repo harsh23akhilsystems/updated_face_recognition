@@ -2,11 +2,15 @@
 
 Synthetic "photos" encode identity in pixel values: ``face_image(identity, variant)`` produces an
 image whose fake embedding is close to that identity's prototype (variant adds small noise).
-Tests use a temp config/db via ``FG_CONFIG`` / ``FG_ROOT`` and never touch ``data/``.
+Tests use a temp config via ``FG_CONFIG`` / ``FG_ROOT`` and never touch ``data/`` or the real database: each test
+gets an in-memory MongoDB (mongomock). Set ``FG_TEST_MONGO_URI=mongodb://localhost:27017`` to run the suite against
+a real server instead — every test then uses its own throw-away database, dropped afterwards.
 """
 
 from __future__ import annotations
 
+import os
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -92,6 +96,7 @@ def settings(tmp_path, monkeypatch):
             "runtime_settings": str(tmp_path / "settings.json"),
             "models_dir": str(tmp_path / "models"),
         },
+        "database": {"uri": os.environ.get("FG_TEST_MONGO_URI", "mongomock://"), "name": f"fg_test_{uuid.uuid4().hex}"},
         "recognizers": {
             "arcface": {"file": "a.onnx", "threshold": 0.3},
             "adaface": {"file": "b.onnx", "threshold": 0.3, "channel_order": "bgr"},
@@ -106,14 +111,21 @@ def settings(tmp_path, monkeypatch):
     path.write_text(yaml.safe_dump(cfg))
     monkeypatch.setenv("FG_CONFIG", str(path))
     monkeypatch.setenv("FG_ROOT", str(tmp_path))
-    return load_settings(path)
+    monkeypatch.delenv("FG_MONGO_URI", raising=False)  # never let a developer's real database leak into tests
+    settings = load_settings(path)
+    yield settings
+    if not settings.database.uri.startswith("mongomock://"):  # real server: drop this test's database
+        from pymongo import MongoClient
+
+        with MongoClient(settings.database.uri) as client:
+            client.drop_database(settings.database.name)
 
 
 @pytest.fixture()
 def service(settings):
-    svc = FaceService(settings, FakePipeline(), GalleryStore(settings.database_path))
+    svc = FaceService(settings, FakePipeline(), GalleryStore.from_settings(settings))
     yield svc
-    svc.store.close()
+    svc.store.close()  # the app's lifespan may already have closed it; closing twice is fine
 
 
 TEST_PASSWORD = "correct-horse-1"

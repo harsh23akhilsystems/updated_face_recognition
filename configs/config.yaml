@@ -9,9 +9,16 @@ app:
 
 paths:
   models_dir: models                  # ONNX weights (see src/facegate/vision/SPEC.md)
-  data_dir: data                      # SQLite gallery + runtime settings
-  database: data/facegate.db
+  data_dir: data                      # runtime settings, first-start admin password
+  database: data/facegate.db          # old SQLite gallery: only read by `make migrate-mongo`
   runtime_settings: data/settings.json
+
+database:
+  # MongoDB: people, face photos + embeddings, recognition events, logins. `make mongo` starts a local one (Docker).
+  # Put a URI with a password in the FG_MONGO_URI environment variable instead of this file.
+  uri: mongodb://localhost:27017
+  name: facegate
+  timeout_ms: 5000                    # startup gives up (with a clear error) if MongoDB is not reachable
 
 runtime:
   # ONNX Runtime providers in priority order; unavailable ones are skipped.

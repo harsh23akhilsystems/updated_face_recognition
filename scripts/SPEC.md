@@ -7,6 +7,7 @@ One-off tools run from the project root. Not imported by the server.
 |---|---|---|
 | `download_models.py` | `make models` / `make models-commercial` | Fetch SCRFD + ArcFace (research-only) or YuNet + SFace + AuraFace (commercial licences) |
 | `export_adaface_onnx.py` | `make adaface` | Convert an AdaFace PyTorch checkpoint to ONNX |
+| `migrate_sqlite_to_mongo.py` | `make migrate-mongo` | Copy the old SQLite gallery into MongoDB with original ids; refuses a non-empty target without `--replace` |
 
 ## `download_models.py`
 - Downloads InsightFace `buffalo_l.zip` (~280 MB) to a temp folder and extracts only `det_10g.onnx` and

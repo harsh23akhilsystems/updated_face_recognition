@@ -18,7 +18,7 @@
 │        │     ├─ norm_crop / sharpness (vision/align.py)                                   │
 │        │     └─ ArcFaceRecognizer, AdaFaceRecognizer (vision/recognizer.py)               │
 │        ├─ Matcher (gallery/matcher.py) — in-memory per-model index, rebuilt on change     │
-│        └─ GalleryStore (gallery/store.py) — SQLite: people · samples · embeddings · events│
+│        └─ GalleryStore (gallery/store.py) — MongoDB: people · samples+embeddings · events│
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 CLI (cli.py) and evaluation.py use the same FaceService / FacePipeline.
 ```
@@ -42,7 +42,7 @@ CLI (cli.py) and evaluation.py use the same FaceService / FacePipeline.
 | Two recognizers, fused | ArcFace and AdaFace make partially independent errors; averaging reduces false accepts, `strict` mode requires agreement for access control. AdaFace's quality-adaptive margin helps on CCTV-grade frames. |
 | Store embeddings per sample *and* per model | Adding/upgrading a model = `facegate reembed` from stored crops; no re-photographing staff. |
 | Store aligned 112×112 crops, not photos | Minimises retained biometric data while keeping re-embedding and a visual audit trail possible. |
-| SQLite + in-memory matrix | Thousands of people × ~5 samples × 512-d is a few MB; a dot product over it is sub-millisecond. Switch to FAISS only beyond ~100k templates. |
+| MongoDB + in-memory matrix | Thousands of people × ~5 samples × 512-d is a few MB; a dot product over it is sub-millisecond. Switch to FAISS only beyond ~100k templates. |
 | Open-set with margin | Workplace galleries are open-set (visitors). `uncertain` is safer than a wrong name. |
 | Runtime settings JSON overlay | Operators tune thresholds in the console without editing YAML or restarting. |
 | Pipeline lock | Predictable CPU latency under several concurrent camera streams; remove if serving on GPU with batching. |

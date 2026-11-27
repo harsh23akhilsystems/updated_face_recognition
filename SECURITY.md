@@ -32,7 +32,9 @@ the operator must do.
    network in clear text (TLS is also needed for webcams on non-localhost machines). Lockout counts per client IP —
    behind a proxy every client may appear as the proxy's IP, so configure the proxy to forward the client address
    (uvicorn `--proxy-headers --forwarded-allow-ips`). There is no SSO or MFA yet.
-3. **Encrypt at rest** — put `data/` on an encrypted volume; restrict file permissions to the service user.
+3. **Encrypt at rest** — the face data (photos, embeddings) and accounts are in MongoDB: put its data volume and
+   `data/` on encrypted storage. Keep MongoDB bound to localhost (as `make mongo` does) or enable MongoDB
+   authentication + TLS and pass credentials via `FG_MONGO_URI`, never in `config.yaml`. Back up with `mongodump`.
 4. **Access policy** — who can enroll, who can view the activity log, how long logs are kept.
 5. **Data subject requests** — delete via People → Delete person (or `DELETE /api/v1/people/{id}`).
 6. **Bias check** — run `make evaluate` on a demographically representative sample of your staff and check

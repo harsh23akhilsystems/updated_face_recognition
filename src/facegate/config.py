@@ -33,7 +33,7 @@ class AppCfg(BaseModel):
 class PathsCfg(BaseModel):
     models_dir: str = "models"
     data_dir: str = "data"
-    database: str = "data/facegate.db"
+    database: str = "data/facegate.db"  # legacy SQLite gallery: only read by scripts/migrate_sqlite_to_mongo.py
     runtime_settings: str = "data/settings.json"
     benchmark_report: str = "reports/benchmark.json"  # written by `facegate benchmark`, shown on Model insights
 
@@ -236,9 +236,22 @@ class BenchmarkCfg(BaseModel):
     threshold_grid: tuple[float, float, float] = (0.10, 0.80, 0.01)  # start, stop, step of the sign-in curves
 
 
+class DatabaseCfg(BaseModel):
+    """MongoDB holding people, face samples + embeddings, recognition events, users, sessions and the login log.
+
+    ``uri`` can be overridden with the ``FG_MONGO_URI`` environment variable so a password never has to live in
+    the YAML file. ``mongomock://`` selects an in-memory fake (tests only; needs the ``mongomock`` package).
+    """
+
+    uri: str = "mongodb://localhost:27017"
+    name: str = "facegate"
+    timeout_ms: int = Field(default=5000, ge=100)  # how long startup waits for the server before giving up
+
+
 class Settings(BaseModel):
     app: AppCfg = Field(default_factory=AppCfg)
     paths: PathsCfg = Field(default_factory=PathsCfg)
+    database: DatabaseCfg = Field(default_factory=DatabaseCfg)
     runtime: RuntimeCfg = Field(default_factory=RuntimeCfg)
     detector: DetectorCfg = Field(default_factory=DetectorCfg)
     recognizers: dict[str, RecognizerCfg] = Field(default_factory=dict)
@@ -284,6 +297,8 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
     raw = yaml.safe_load(path.read_text()) if path.exists() else {}
     settings = Settings.model_validate(raw or {})
     settings.root = root
+    if os.environ.get("FG_MONGO_URI"):
+        settings.database.uri = os.environ["FG_MONGO_URI"]
     return settings
 
 

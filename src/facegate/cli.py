@@ -119,7 +119,7 @@ def cmd_reembed(_: argparse.Namespace) -> None:
 def _auth() -> AuthService:
     """Account management needs only the database, not the ONNX models."""
     settings = get_settings()
-    return AuthService(FaceService(settings, FacePipeline(None, {}, []), GalleryStore(settings.database_path)))
+    return AuthService(FaceService(settings, FacePipeline(None, {}, []), GalleryStore.from_settings(settings)))
 
 
 def _password(args: argparse.Namespace) -> str:

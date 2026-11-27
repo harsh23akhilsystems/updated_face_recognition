@@ -12,7 +12,6 @@ inject a service built from fakes via ``create_app(service=...)``. Inference end
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -30,6 +29,7 @@ from facegate.api.deps import AdminRole, Auth, Svc, current_session, read_image,
 from facegate.api.schemas import PersonCreate, PersonUpdate, RuntimeSettingsPatch
 from facegate.auth import AuthService
 from facegate.config import MatchMode, get_settings
+from facegate.gallery.store import DuplicateError
 from facegate.service import FaceService
 
 log = logging.getLogger(__name__)
@@ -131,7 +131,7 @@ def create_person(body: PersonCreate, svc: Svc, auth: Auth, s: AdminRole) -> dic
         raise HTTPException(403, "Sign in with your password to make someone an admin.")
     try:
         person = svc.store.create_person(**body.model_dump(exclude={"make_admin"}))
-    except sqlite3.IntegrityError as exc:
+    except DuplicateError as exc:
         raise HTTPException(409, _employee_taken(svc, body.employee_id)) from exc
     if body.make_admin:
         user = auth.account_for_person(person["id"], role="admin")
@@ -165,7 +165,7 @@ def update_person(pid: str, body: PersonUpdate, svc: Svc, _: AdminRole) -> dict:
         raise HTTPException(422, "That photo does not belong to this person")
     try:
         return svc.store.update_person(pid, **body.model_dump(exclude_unset=True))  # type: ignore[return-value]
-    except sqlite3.IntegrityError as exc:
+    except DuplicateError as exc:
         raise HTTPException(409, _employee_taken(svc, body.employee_id)) from exc
 
 

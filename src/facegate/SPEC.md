@@ -99,7 +99,8 @@ Input `root/<person>/*.jpg` — ≥ 20 people, ≥ 3 images each, from the deplo
   source) + file size + the report.
 
 ## Sign-in (`auth.py`)
-Tables `users`, `sessions`, `login_events` live in the gallery database and share its connection and lock.
+Collections `users`, `sessions`, `login_events` live in the gallery's MongoDB database (layout in `auth.py`;
+indexes in `auth.ensure_indexes`). Usernames are unique case-insensitively via `username_key`.
 - **Password**: PBKDF2-SHA256 (`auth.password_iterations`), per-user salt; unknown usernames are hashed against a
   dummy so timing does not reveal which accounts exist.
 - **Sessions**: `secrets.token_urlsafe(32)` in the cookie; only its SHA-256 is stored; `auth.session_hours`;

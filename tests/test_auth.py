@@ -312,8 +312,9 @@ def test_learned_samples_expire(service):
     emb = {"arcface": np.ones(4, np.float32)}
     sid = service.store.add_sample(pid, 0.9, 100.0, 120.0, emb, None, source="sign_in")
     keep = service.store.add_sample(pid, 0.9, 100.0, 120.0, emb, None)  # enrolled: never pruned
-    with service.store._tx() as c:
-        c.execute("UPDATE samples SET created_at = '2000-01-01T00:00:00+00:00' WHERE id IN (?, ?)", (sid, keep))
+    service.store.samples.update_many(
+        {"_id": {"$in": [sid, keep]}}, {"$set": {"created_at": "2000-01-01T00:00:00+00:00"}}
+    )
     assert service.store.prune_learned(pid, keep=3, max_age_days=30) == 1
     assert [s["id"] for s in service.store.list_samples(pid)] == [keep]
 

@@ -17,7 +17,7 @@ camera / photo ─▶ YuNet (boxes + 5 landmarks) ─▶ 5-point alignment (112�
 | **Recognition** | SFace (`face_recognition_sface_2021dec.onnx`) + AuraFace v1 R100 (`auraface_v1_r100.onnx`), both Apache-2.0; or research-only ArcFace R50 (`w600k_r50.onnx`) + AdaFace IR-101 (`adaface_ir101_webface12m.onnx`) |
 | **Matching** | Cosine similarity: `fusion` (default), `strict`, or any single loaded model (`sface`, `auraface`, `arcface`, `adaface`); open-set with an uncertainty margin |
 | **Runtime** | ONNX Runtime (CPU or CUDA) — no PyTorch at serving time |
-| **Storage** | One SQLite file: people, aligned face thumbnails, embeddings, events. No raw photos are kept |
+| **Storage** | MongoDB: people, aligned face thumbnails, embeddings, events, logins. No raw photos are kept |
 | **UI** | No-build vanilla JS console, light/dark, keyboard-accessible |
 
 ---
@@ -29,12 +29,16 @@ make install            # .venv (Python 3.12, via uv) + deps
 make models-commercial  # YuNet + SFace + AuraFace (~300 MB, SHA-256 checked) — the default config uses these
 # research-only alternative: `make models` (SCRFD + ArcFace) and set detector/recognizers in configs/config.yaml;
 # AdaFace: see "AdaFace" below
+make mongo              # MongoDB 7 in Docker on localhost:27017 (or point database.uri / FG_MONGO_URI at yours)
 make serve              # http://localhost:8100  ·  API docs at /docs
 ```
 
 On first start the server creates the user **`admin`** and writes its random password to
 `data/initial_admin_credentials.txt` (owner-only). Open http://localhost:8100 → you land on **/login** → sign in,
 then delete that file and create real accounts with `facegate user add` (see **Sign-in** below).
+
+Upgrading from the SQLite version? `make mongo && make migrate-mongo` copies `data/facegate.db` (people, photos,
+embeddings, activity, logins and passwords) into MongoDB; the SQLite file is kept as a backup.
 
 Then in the console: **People → Add person → Continue**: a voice-guided face scan opens the camera, you turn your
 head slowly and the best photo for every angle is picked and saved automatically (or upload 3–5 photos), then open **Live recognition**.
@@ -129,7 +133,7 @@ configs/config.yaml          every tunable (paths, thresholds, quality gates, pr
 src/facegate/
   config.py                  typed settings (pydantic) — FG_CONFIG / FG_ROOT overrides
   vision/                    detector.py (SCRFD) · yunet.py · align.py · recognizer.py (SFace/AuraFace/ArcFace/AdaFace) · pipeline.py
-  gallery/                   store.py (SQLite) · matcher.py (1:N, fusion/strict, margin)
+  gallery/                   store.py (MongoDB) · matcher.py (1:N, fusion/strict, margin)
   service.py                 business rules: enrollment gates, duplicates, events, runtime settings
   evaluation.py              ROC / EER / TAR@FAR threshold calibration
   auth.py                    sign-in: users, sessions, audit log, password + face sign-in, lockout
@@ -137,7 +141,7 @@ src/facegate/
   api/                       FastAPI app (REST under /api/v1, sign-in under /auth, login page at /login, console at /)
   cli.py                     facegate <command>
 frontend/                    index.html (console) · login.html (sign-in) + assets/{css,js/pages,img} — no build
-scripts/                     download_models.py · export_adaface_onnx.py
+scripts/                     download_models.py · export_adaface_onnx.py · migrate_sqlite_to_mongo.py
 tests/                       fake-pipeline unit/API tests + real-model smoke test (auto-skips without weights)
 .claude/skills/              task playbooks for Claude Code
 ARCHITECTURE.md · PRODUCT_SPEC.md · SECURITY.md      project-wide docs
